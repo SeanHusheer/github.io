@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Grassland transect data entry web app</title>
+<title>Grass- shrub-land transect data entry web app</title>
 <style>
 body{margin:0;font-family:Arial,sans-serif}
 #toolbar{position:fixed;top:0;left:0;right:0;height:36px;background:#333;color:#fff;display:flex;align-items:center;gap:8px;padding:0 8px;z-index:100;font-size:13px}
@@ -59,7 +59,7 @@ tr:nth-child(10n) td{border-bottom:2px solid #555}
 
 <script>
 const STEP = 5, MAXH = 500;
-const NHEIGHTS = MAXH / STEP;           // 50 height columns
+const NHEIGHTS = MAXH / STEP;           // 100 height columns
 const NFLAGS = 2 + NHEIGHTS;            // Ring, Rooted, 5..250
 let speciesLookup = {};
 const tbody = document.getElementById("tbody");
@@ -95,6 +95,7 @@ function csvField(v) {
   v = String(v);
   return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
 }
+
 function readFile(file) {
   return new Promise((res, rej) => {
     const r = new FileReader();
@@ -104,33 +105,139 @@ function readFile(file) {
   });
 }
 
+
+
+async function loadDefaultSpeciesFile() {
+
+  // 1. Try saved species list first
+  const savedCSV = localStorage.getItem("speciesCSV");
+
+  if (savedCSV) {
+
+    applySpecies(savedCSV, true);
+
+    statusEl.textContent =
+      `${Object.keys(speciesLookup).length} species codes loaded (cached)`;
+
+    return;
+  }
+
+  // 2. If running from a web server, try CurrentNVSNames.csv
+  if (window.location.protocol !== "file:") {
+
+    try {
+
+      const response = await fetch("CurrentNVSNames.csv");
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const text = await response.text();
+
+      applySpecies(text, true);
+
+      // Save for future offline use
+      localStorage.setItem("speciesCSV", text);
+
+      statusEl.textContent =
+        `${Object.keys(speciesLookup).length} species codes loaded`;
+
+      return;
+
+    }
+    catch(err) {
+
+      console.error(err);
+    }
+  }
+
+  // 3. Nothing available
+  speciesLookup["DEAD"] = "Dead";
+  rebuildDatalist();
+
+  statusEl.textContent =
+    "Click 'Load NVS names csv' to select CurrentNVSNames.csv";
+}
+  
+
+
+
+
+
+  
+  
 /* ---------- Species list ---------- */
-function loadSpeciesFromText(text) {
+function loadSpeciesFromText(text, replace = false) {
   const rows = parseCSV(text);
   if (!rows.length) return 0;
+
   const head = rows[0].map(x => x.trim().toLowerCase());
-  let ci = head.indexOf("nvscode"), ni = head.indexOf("speciesname");
+
+  let ci = head.indexOf("nvscode");
+  let ni = head.indexOf("speciesname");
   let start = 1;
-  if (ci < 0) { ci = 0; ni = 1; start = 0; }
-  speciesLookup = {};
-  const dl = document.getElementById("species-list");
-  dl.innerHTML = "";
-  const frag = document.createDocumentFragment();
+
+  if (ci < 0) {
+    ci = 0;
+    ni = 1;
+    start = 0;
+  }
+
+  if (replace) {
+    speciesLookup = {};
+  }
+
+  let added = 0;
+
   for (let i = start; i < rows.length; i++) {
     const code = (rows[i][ci] || "").trim().toUpperCase();
     if (!code) continue;
+
     const name = (rows[i][ni] || "").trim();
+
     speciesLookup[code] = name;
-    const o = document.createElement("option");
-    o.value = code; o.textContent = name;
-    frag.appendChild(o);
+    added++;
   }
-  dl.appendChild(frag);
-  const n = Object.keys(speciesLookup).length;
-  statusEl.textContent = n + " species codes loaded";
-  return n;
+
+  rebuildDatalist();
+
+  statusEl.textContent =
+    Object.keys(speciesLookup).length +
+    " species codes loaded";
+
+  return added;
 }
 
+/* ---------- Add Dead ---------- */
+  function rebuildDatalist() {
+
+  speciesLookup["DEAD"] = "Dead";
+
+  const dl = document.getElementById("species-list");
+
+  dl.innerHTML = "";
+
+  const frag = document.createDocumentFragment();
+
+  Object.entries(speciesLookup)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .forEach(([code, name]) => {
+
+      const option = document.createElement("option");
+      option.value = code;
+      option.textContent = name;
+
+      frag.appendChild(option);
+    });
+
+  dl.appendChild(frag);
+}
+
+  
+
+
+  
 /* ---------- Grid ---------- */
 function toggleCell(cell) { cell.classList.toggle("on"); }
 
@@ -266,36 +373,159 @@ document.addEventListener("keydown", e => {
 });
 
 /* ---------- Save / Open transect.csv ---------- */
-function saveTransect() {
-  const header = ["Transect", "Intercept", "SpeciesCode", "SpeciesName", "Ring", "Rooted"];
-  for (let h = STEP; h <= MAXH; h += STEP) header.push(h);
+async function saveTransect() {
+
+  const header = [
+    "Transect",
+    "Intercept",
+    "SpeciesCode",
+    "SpeciesName",
+    "Ring",
+    "Rooted"
+  ];
+
+  for (let h = STEP; h <= MAXH; h += STEP) {
+    header.push(h);
+  }
+
   const lines = [header.join(",")];
+
   let count = 0;
+
   for (const tr of tbody.children) {
-    const code = tr.querySelector(".code-input").value.trim();
-    if (!code) continue;                       // skip the blank entry row
+
+    const code =
+      tr.querySelector(".code-input").value.trim();
+
+    if (!code) continue;
+
     const cells = getGridCells(tr);
-    const name = tr.querySelector(".name-cell").textContent;
+
+    const name =
+      tr.querySelector(".name-cell").textContent;
+
     const rec = [
       tr.querySelector(".plot-input").value,
       tr.querySelector(".intr-input").value,
       code,
       name === "Unknown Code" ? "" : name
     ];
-    cells.slice(3).forEach(c => rec.push(c.classList.contains("on") ? 1 : ""));
+
+    cells
+      .slice(3)
+      .forEach(c =>
+        rec.push(
+          c.classList.contains("on") ? 1 : ""
+        )
+      );
+
     lines.push(rec.map(csvField).join(","));
+
     count++;
   }
+
   const text = lines.join("\r\n") + "\r\n";
-  const blob = new Blob([text], { type: "text/csv" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "transect.csv";
+
+  const now = new Date();
+
+  const stamp =
+    now.getFullYear() +
+    String(now.getMonth() + 1).padStart(2, "0") +
+    String(now.getDate()).padStart(2, "0") +
+    "_" +
+    String(now.getHours()).padStart(2, "0") +
+    String(now.getMinutes()).padStart(2, "0");
+
+  const defaultFilename =
+    `transect_${stamp}.csv`;
+
+  try {
+
+    // Modern Save As dialog
+    if (window.showSaveFilePicker) {
+
+      const handle =
+        await window.showSaveFilePicker({
+
+          suggestedName: defaultFilename,
+
+          types: [{
+            description: "CSV files",
+            accept: {
+              "text/csv": [".csv"]
+            }
+          }]
+        });
+
+      const writable =
+        await handle.createWritable();
+
+      await writable.write(text);
+
+      await writable.close();
+
+      statusEl.textContent =
+        `Saved ${count} rows`;
+
+      return;
+    }
+
+  } catch (err) {
+
+    // User cancelled dialog
+    if (err.name === "AbortError") {
+      statusEl.textContent =
+        "Save cancelled";
+      return;
+    }
+
+    console.error(err);
+  }
+
+  // Fallback for browsers without Save Picker
+
+  const filename =
+    prompt(
+      "Save CSV as:",
+      defaultFilename
+    );
+
+  if (!filename) {
+    statusEl.textContent =
+      "Save cancelled";
+    return;
+  }
+
+  const blob =
+    new Blob(
+      [text],
+      { type: "text/csv" }
+    );
+
+  const a =
+    document.createElement("a");
+
+  a.href =
+    URL.createObjectURL(blob);
+
+  a.download =
+    filename.endsWith(".csv")
+      ? filename
+      : filename + ".csv";
+
   document.body.appendChild(a);
+
   a.click();
+
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  statusEl.textContent = "Saved " + count + " rows to transect.csv";
+
+  setTimeout(
+    () => URL.revokeObjectURL(a.href),
+    1000
+  );
+
+  statusEl.textContent =
+    `Saved ${count} rows`;
 }
 
 function openTransectFromText(text) {
@@ -305,7 +535,7 @@ function openTransectFromText(text) {
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
     const flags = [];
-    for (let k = 0; k < NFLAGS; k++) flags.push((r[6 + k] || "").trim() === "1");
+   for (let k = 0; k < NFLAGS; k++) {flags.push((r[4 + k] || "").trim() === "1");}
     lastPlot = r[0] || ""; lastIntr = r[1] || "";
     const tr = addRow(lastPlot, lastIntr, (r[2] || "").trim().toUpperCase(), flags);
     // If no species list is loaded, fall back to the name stored in the file
@@ -324,22 +554,46 @@ function openTransectFromText(text) {
 const fSpecies = document.getElementById("file-species");
 const fOpen = document.getElementById("file-open");
 
-function applySpecies(text) {
-  loadSpeciesFromText(text);
+function applySpecies(text, replace = false) {
+
+  loadSpeciesFromText(text, replace);
+
   for (const tr of tbody.children) {
-    applyName(tr.querySelector(".code-input"), tr.querySelector(".name-cell"));
+    applyName(
+      tr.querySelector(".code-input"),
+      tr.querySelector(".name-cell")
+    );
   }
 }
 
+      
 document.getElementById("btn-species").onclick = () => fSpecies.click();
 document.getElementById("btn-open").onclick = () => fOpen.click();
 document.getElementById("btn-save").onclick = saveTransect;
 
+
+
 fSpecies.addEventListener("change", async () => {
+
   if (!fSpecies.files[0]) return;
-  applySpecies(await readFile(fSpecies.files[0]));
+
+  const text = await readFile(fSpecies.files[0]);
+
+  localStorage.setItem("speciesCSV", text);
+
+  const before = Object.keys(speciesLookup).length;
+
+  applySpecies(text, false);
+
+  const after = Object.keys(speciesLookup).length;
+
+  statusEl.textContent =
+    `Added ${after - before} new codes (${after} total)`;
+
   fSpecies.value = "";
 });
+
+
 
 fOpen.addEventListener("change", async () => {
   if (!fOpen.files[0]) return;
@@ -347,7 +601,12 @@ fOpen.addEventListener("change", async () => {
   fOpen.value = "";
 });
 
-addRow();
+async function initialise() {
+  await loadDefaultSpeciesFile();
+  addRow();
+}
+
+initialise();
 </script>
 </body>
 </html>
