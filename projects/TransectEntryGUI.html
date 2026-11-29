@@ -106,71 +106,10 @@ function readFile(file) {
 }
 
 
-
-async function loadDefaultSpeciesFile() {
-
-  // Web-hosted version
-  if (window.location.protocol !== "file:") {
-
-    try {
-
-      const response =
-        await fetch(
-          "CurrentNVSNames.csv?ts=" + Date.now()
-        );
-
-      if (!response.ok) {
-        throw new Error(
-          `HTTP ${response.status}`
-        );
-      }
-
-      const text =
-        await response.text();
-
-      applySpecies(text, true);
-
-      localStorage.setItem(
-        "speciesCSV",
-        text
-      );
-
-      statusEl.textContent =
-        `${Object.keys(speciesLookup).length} species codes loaded`;
-
-      return;
-
-    } catch (err) {
-
-      console.error(err);
-    }
-  }
-
-  // Local/offline version
-  const savedCSV =
-    localStorage.getItem("speciesCSV");
-
-  if (savedCSV) {
-
-    applySpecies(savedCSV, true);
-
-    statusEl.textContent =
-      `${Object.keys(speciesLookup).length} species codes loaded (cached)`;
-
-    return;
-  }
-
-  speciesLookup["DEAD"] = "Dead";
-
-  rebuildDatalist();
-
-  statusEl.textContent =
-    "Click 'Load NVS names csv' to select CurrentNVSNames.csv";
-}
   
   
 /* ---------- Species list ---------- */
-function loadSpeciesFromText(text, replace = false) {
+function loadSpeciesFromText(text) {
   const rows = parseCSV(text);
   if (!rows.length) return 0;
 
@@ -186,9 +125,7 @@ function loadSpeciesFromText(text, replace = false) {
     start = 0;
   }
 
-  if (replace) {
-    speciesLookup = {};
-  }
+   speciesLookup = {};
 
   let added = 0;
 
@@ -556,9 +493,9 @@ function openTransectFromText(text) {
 const fSpecies = document.getElementById("file-species");
 const fOpen = document.getElementById("file-open");
 
-function applySpecies(text, replace = false) {
+function applySpecies(text) {
 
-  loadSpeciesFromText(text, replace);
+  loadSpeciesFromText(text);
 
   for (const tr of tbody.children) {
     applyName(
@@ -579,18 +516,12 @@ fSpecies.addEventListener("change", async () => {
 
   if (!fSpecies.files[0]) return;
 
-  const text = await readFile(fSpecies.files[0]);
-
-  localStorage.setItem("speciesCSV", text);
-
-  const before = Object.keys(speciesLookup).length;
-
-  applySpecies(text, false);
-
-  const after = Object.keys(speciesLookup).length;
+  applySpecies(
+    await readFile(fSpecies.files[0])
+  );
 
   statusEl.textContent =
-    `Added ${after - before} new codes (${after} total)`;
+    `${Object.keys(speciesLookup).length} species codes loaded`;
 
   fSpecies.value = "";
 });
@@ -603,10 +534,16 @@ fOpen.addEventListener("change", async () => {
   fOpen.value = "";
 });
 
-async function initialise() {
-  await loadDefaultSpeciesFile();
-  addRow();
-}
+
+speciesLookup["DEAD"] = "Dead";
+
+rebuildDatalist();
+
+statusEl.textContent =
+  "Load NVS names csv";
+
+addRow();
+ 
 
 initialise();
 </script>
