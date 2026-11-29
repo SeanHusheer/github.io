@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Grass- shrub-land transect data entry web app</title>
+<title>Grass- & shrub-land data entry</title>
 <style>
 body{margin:0;font-family:Arial,sans-serif}
 #toolbar{position:fixed;top:0;left:0;right:0;height:36px;background:#333;color:#fff;display:flex;align-items:center;gap:8px;padding:0 8px;z-index:100;font-size:13px}
@@ -11,541 +11,259 @@ body{margin:0;font-family:Arial,sans-serif}
 .table-container{position:absolute;top:36px;bottom:0;left:0;right:0;overflow:auto}
 table{border-collapse:collapse;min-width:7000px}
 th,td{border:1px solid #bbb;white-space:nowrap;padding:0}
-th{position:sticky;top:0;background:#ececec;z-index:20;padding:2px;font-size:12px}
+th{position:sticky;top:0;background:#ececec;z-index:20;padding:2px;font-size:12px;white-space:normal}
 input{width:100%;box-sizing:border-box;border:none;padding:4px;font-size:14px}
-.name-cell{background:#f5f5f5;padding-left:6px;width:180px;min-width:180px;max-width:180px;overflow:hidden;text-overflow:ellipsis}
+.s1,.s2,.s3,.s4{position:sticky;background:#fff;z-index:10;width:var(--w);min-width:var(--w);max-width:var(--w)}
+.s1{left:0;--w:50px}.s2{left:50px;--w:56px}.s3{left:106px;--w:70px}.s4{left:176px;--w:180px}
+th.s1,th.s2,th.s3,th.s4{z-index:30;background:#ececec}
+.name-cell{background:#f5f5f5;padding-left:6px;overflow:hidden;text-overflow:ellipsis}
 .unknown{background:#ffd8d8;color:red;font-weight:bold}
-.plot-col{width:50px;min-width:50px;max-width:50px}.intr-col{width:56px;min-width:56px;max-width:56px}
-.code-col{width:70px;min-width:70px;max-width:70px}.name-col{width:180px;min-width:180px;max-width:180px}
-th.plot-col,th.intr-col,th.code-col,th.name-col{white-space:normal}
-.sticky1{position:sticky;left:0;background:white;z-index:10}
-.sticky2{position:sticky;left:50px;background:white;z-index:10}
-.sticky3{position:sticky;left:106px;background:white;z-index:10}
-.sticky4{position:sticky;left:176px;background:#f5f5f5;z-index:10}
-th.sticky1,th.sticky2,th.sticky3,th.sticky4{z-index:30;background:#ececec}
 .flag-header{width:28px;min-width:28px;font-size:10px;padding:1px}
-.flag-cell{width:28px;min-width:28px;height:28px;cursor:pointer;background:white;outline:none}
-.flag-cell.on{background:black}
-.flag-cell:focus{outline:2px solid #0066ff;outline-offset:-2px}
+.flag-cell{width:28px;min-width:28px;height:28px;cursor:pointer;background:#fff;outline:none}
+.flag-cell.on{background:#000}
+.flag-cell:focus{outline:2px solid #06f;outline-offset:-2px}
 tr:nth-child(10n) td{border-bottom:2px solid #555}
 </style>
 </head>
 <body>
-
 <div id="toolbar">
-  <button id="btn-species">Load NVS names csv</button>
+  <button id="btn-species">Load SppNames csv</button>
   <button id="btn-open">Open transect.csv</button>
   <button id="btn-save">Save transect.csv</button>
-  <span id="status">No species list loaded</span>
+  <button id="btn-del" title="Ctrl+Delete">Delete row</button>
+  <button id="btn-ins" title="Ctrl+Enter">Insert row below</button>
+  <span id="status">Load NVS names csv</span>
 </div>
 <input type="file" id="file-species" accept=".csv,text/csv" hidden>
 <input type="file" id="file-open" accept=".csv,text/csv" hidden>
-
 <datalist id="species-list"></datalist>
-
-<div class="table-container">
-<table id="tnp-table">
+<div class="table-container"><table>
 <thead><tr id="header-row">
-<th class="sticky1 plot-col">Transect</th>
-<th class="sticky2 intr-col">Intercept</th>
-<th class="sticky3 code-col">Species Code</th>
-<th class="sticky4 name-col">Species Name</th>
-<th class="flag-header">Ring</th>
-<th class="flag-header">Rooted</th>
+<th class="s1">Transect</th><th class="s2">Intercept</th><th class="s3">Species Code</th><th class="s4">Species Name</th>
+<th class="flag-header">Ring</th><th class="flag-header">Rooted</th>
 </tr></thead>
 <tbody id="tbody"></tbody>
-</table>
-</div>
+</table></div>
 
 <script>
-const STEP = 5, MAXH = 500;
-const NHEIGHTS = MAXH / STEP;           // 100 height columns
-const NFLAGS = 2 + NHEIGHTS;            // Ring, Rooted, 5..250
-let speciesLookup = {};
-const tbody = document.getElementById("tbody");
-const statusEl = document.getElementById("status");
+const $ = id => document.getElementById(id);
+const STEP = 5, MAXH = 500, NFLAGS = 2 + MAXH / STEP;   // Ring, Rooted, then one column per height
+const tbody = $("tbody"), statusEl = $("status");
+const pad2 = n => String(n).padStart(2, "0");
+let speciesLookup = { DEAD: "Dead" }, lastRow = null;
 
-const headerRow = document.getElementById("header-row");
-for (let h = STEP; h <= MAXH; h += STEP) {
-  const th = document.createElement("th");
-  th.textContent = h;
-  headerRow.appendChild(th);
-}
+for (let h = STEP; h <= MAXH; h += STEP) $("header-row").insertAdjacentHTML("beforeend", `<th>${h}</th>`);
 
-/* ---------- CSV helpers ---------- */
+/* ---------- CSV ---------- */
 function parseCSV(text) {
-  text = text.replace(/^\uFEFF/, "");
   const rows = []; let row = [], f = "", q = false;
+  text = text.replace(/^\uFEFF/, "");
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (q) {
-      if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; }
-      else f += c;
-    } else if (c === '"') q = true;
+    if (q) { if (c !== '"') f += c; else if (text[i + 1] === '"') { f += '"'; i++; } else q = false; }
+    else if (c === '"') q = true;
     else if (c === ",") { row.push(f); f = ""; }
-    else if (c === "\n" || c === "\r") {
-      if (c === "\r" && text[i + 1] === "\n") i++;
-      row.push(f); f = ""; rows.push(row); row = [];
-    } else f += c;
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(f); f = ""; rows.push(row); row = []; }
+    else f += c;
   }
   if (f !== "" || row.length) { row.push(f); rows.push(row); }
-  return rows.filter(r => r.some(x => x.trim() !== ""));
+  return rows.filter(r => r.some(x => x.trim()));
 }
-function csvField(v) {
-  v = String(v);
-  return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
-}
+const Q = String.fromCharCode(34);   // a double quote, kept out of regex/template literals (confuses some editors)
+const csvField = v => { v = String(v); return /[,\n\r\x22]/.test(v) ? Q + v.split(Q).join(Q + Q) + Q : v; };
 
-function readFile(file) {
-  return new Promise((res, rej) => {
-    const r = new FileReader();
-    r.onload = () => res(r.result);
-    r.onerror = () => rej(r.error);
-    r.readAsText(file);
-  });
-}
-
-
-  
-  
 /* ---------- Species list ---------- */
-function loadSpeciesFromText(text) {
-  const rows = parseCSV(text);
-  if (!rows.length) return 0;
+function rebuildDatalist() {
+  $("species-list").replaceChildren(...Object.entries(speciesLookup).sort(([a], [b]) => a.localeCompare(b))
+    .map(([code, name]) => Object.assign(document.createElement("option"), { value: code, textContent: name })));
+}
 
-  const head = rows[0].map(x => x.trim().toLowerCase());
-
-  let ci = head.indexOf("nvscode");
-  let ni = head.indexOf("speciesname");
-  let start = 1;
-
-  if (ci < 0) {
-    ci = 0;
-    ni = 1;
-    start = 0;
+function applySpecies(text) {
+  const rows = parseCSV(text), head = (rows[0] || []).map(x => x.trim().toLowerCase());
+  let ci = head.indexOf("nvscode"), ni = head.indexOf("speciesname"), start = 1;
+  if (ci < 0) [ci, ni, start] = [0, 1, 0];
+  speciesLookup = { DEAD: "Dead" };
+  for (const r of rows.slice(start)) {
+    const code = (r[ci] || "").trim().toUpperCase();
+    if (code) speciesLookup[code] = (r[ni] || "").trim();
   }
-
-   speciesLookup = {};
-
-  let added = 0;
-
-  for (let i = start; i < rows.length; i++) {
-    const code = (rows[i][ci] || "").trim().toUpperCase();
-    if (!code) continue;
-
-    const name = (rows[i][ni] || "").trim();
-
-    speciesLookup[code] = name;
-    added++;
-  }
-
   rebuildDatalist();
-
-  statusEl.textContent =
-    Object.keys(speciesLookup).length +
-    " species codes loaded";
-
-  return added;
+  for (const tr of tbody.children) applyName(tr);
+  statusEl.textContent = Object.keys(speciesLookup).length + " species codes loaded";
 }
 
-/* ---------- Add Dead ---------- */
-  function rebuildDatalist() {
-
-  speciesLookup["DEAD"] = "Dead";
-
-  const dl = document.getElementById("species-list");
-
-  dl.innerHTML = "";
-
-  const frag = document.createDocumentFragment();
-
-  Object.entries(speciesLookup)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .forEach(([code, name]) => {
-
-      const option = document.createElement("option");
-      option.value = code;
-      option.textContent = name;
-
-      frag.appendChild(option);
-    });
-
-  dl.appendChild(frag);
-}
-
-  
-
-
-  
 /* ---------- Grid ---------- */
-function toggleCell(cell) { cell.classList.toggle("on"); }
+const cellsOf = row => [...row.querySelectorAll(".plot-input,.intr-input,.code-input,.flag-cell")];
 
-function makeFlagCell(on) {
-  const td = document.createElement("td");
-  td.className = "flag-cell" + (on ? " on" : "");
-  td.tabIndex = 0;
-  td.addEventListener("click", () => toggleCell(td));
-  return td;
-}
-
-function getGridCells(row) {
-  return [
-    row.querySelector(".plot-input"),
-    row.querySelector(".intr-input"),
-    row.querySelector(".code-input"),
-    ...row.querySelectorAll(".flag-cell")
-  ];
-}
-
-function moveGrid(rowIndex, colIndex) {
-  const row = tbody.children[rowIndex];
-  if (!row) return;
-  const target = getGridCells(row)[colIndex];
+function moveGrid(r, c) {
+  const target = cellsOf(tbody.children[r] || document.body)[c];
   if (!target) return;
-  target.focus();
-  if (target.select) target.select();
+  target.focus(); target.select?.();
   target.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-function applyName(codeInput, nameTd) {
-  const code = codeInput.value.trim().toUpperCase();
-  codeInput.value = code;
-  if (code === "") { nameTd.textContent = ""; nameTd.classList.remove("unknown"); return false; }
-  if (code in speciesLookup) {
-    nameTd.textContent = speciesLookup[code];
-    nameTd.classList.remove("unknown");
-    return true;
-  }
-  nameTd.textContent = "Unknown Code";
-  nameTd.classList.add("unknown");
-  return false;
+function applyName(tr) {
+  const inp = tr.querySelector(".code-input"), td = tr.querySelector(".name-cell");
+  const code = inp.value = inp.value.trim().toUpperCase();
+  inp.dataset.code = code;                     // remember which code the name cell reflects
+  const known = code in speciesLookup;
+  td.textContent = !code ? "" : known ? speciesLookup[code] : "Unknown Code";
+  td.classList.toggle("unknown", !!code && !known);
 }
 
-function addRow(plot = "", intr = "", code = "", flags = null) {
+function addRow(plot = "", intr = "", code = "", flags = []) {
   const tr = document.createElement("tr");
-
-  function textCell(stickyClass, className, value) {
-    const td = document.createElement("td");
-    td.className = stickyClass;
-    const inp = document.createElement("input");
-    inp.className = className;
-    inp.value = value;
-    td.appendChild(inp);
-    tr.appendChild(td);
-    return inp;
-  }
-
-  const plotInput = textCell("sticky1", "plot-input", plot);
-  const intrInput = textCell("sticky2", "intr-input", intr);
-  const codeInput = textCell("sticky3", "code-input", code);
-  codeInput.setAttribute("list", "species-list");
-
-  const nameTd = document.createElement("td");
-  nameTd.className = "sticky4 name-cell";
-  tr.appendChild(nameTd);
-
-  for (let i = 0; i < NFLAGS; i++) tr.appendChild(makeFlagCell(flags && flags[i]));
-
-  function handleGridKey(e, colIndex) {
-    const rowIndex = [...tbody.children].indexOf(tr);
-    const moves = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0], Enter: [1, 0] };
-    const m = moves[e.key];
-    if (!m) return;
-    e.preventDefault();
-    moveGrid(rowIndex + m[0], colIndex + m[1]);
-  }
-  plotInput.addEventListener("keydown", e => handleGridKey(e, 0));
-  intrInput.addEventListener("keydown", e => handleGridKey(e, 1));
-  codeInput.addEventListener("keydown", e => {
-    if (e.key === "Enter" && codeInput.value.trim()) commitCode();
-    if (e.key === "ArrowRight") {
-      // If only one species matches what has been typed, accept it first
-      const t = codeInput.value.trim().toUpperCase();
-      if (t && !(t in speciesLookup)) {
-        let found = null, n = 0;
-        for (const c in speciesLookup) {
-          if (c.includes(t) || speciesLookup[c].toUpperCase().includes(t)) {
-            found = c;
-            if (++n > 1) break;
-          }
-        }
-        if (n === 1) {
-          codeInput.value = found;
-          codeInput.dispatchEvent(new Event("change"));
-        }
-      }
-    }
-    handleGridKey(e, 2);
-  });
-
-  function commitCode() {
-    applyName(codeInput, nameTd);
-    const prev = tr.previousElementSibling;
-    if (prev && codeInput.value) {
-      if (!plotInput.value.trim()) plotInput.value = prev.querySelector(".plot-input").value;
-      if (!intrInput.value.trim()) intrInput.value = prev.querySelector(".intr-input").value;
-    }
-    if (codeInput.value.trim() && tr === tbody.lastElementChild) addRow();
-  }
-  codeInput.addEventListener("change", commitCode);
-  // choosing an option from the popup list fires "input" without a typed character
-  codeInput.addEventListener("input", e => {
-    if (!e.inputType || e.inputType === "insertReplacementText") commitCode();
-  });
-
+  const inp = (cls, v, list) => `<td class="${cls[0]}"><input class="${cls[1]}" value="${v.split(Q).join("&quot;")}"${list ? ' list="species-list"' : ""}></td>`;
+  tr.innerHTML = inp(["s1", "plot-input"], plot) + inp(["s2", "intr-input"], intr) + inp(["s3", "code-input"], code, true)
+    + '<td class="s4 name-cell"></td>'
+    + Array.from({ length: NFLAGS }, (_, i) => `<td class="flag-cell${flags[i] ? " on" : ""}" tabindex="0"></td>`).join("");
   tbody.appendChild(tr);
-  if (code) applyName(codeInput, nameTd);
+  if (code) applyName(tr);
   return tr;
 }
 
-document.addEventListener("keydown", e => {
-  const active = document.activeElement;
-  if (e.defaultPrevented) return;
-  if (!active.classList || !active.classList.contains("flag-cell")) return;
-  const row = active.parentElement;
-  const rowIndex = [...tbody.children].indexOf(row);
-  const colIndex = getGridCells(row).indexOf(active);
-  if (e.key === " ") { e.preventDefault(); toggleCell(active); return; }
-  const moves = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0] };
-  const m = moves[e.key];
-  if (m) { e.preventDefault(); moveGrid(rowIndex + m[0], colIndex + m[1]); }
+function commitCode(tr) {
+  applyName(tr);
+  const prev = tr.previousElementSibling, code = tr.querySelector(".code-input").value;
+  if (prev && code) for (const c of [".plot-input", ".intr-input"]) {
+    const el = tr.querySelector(c);
+    if (!el.value.trim()) el.value = prev.querySelector(c).value;
+  }
+  if (code && tr === tbody.lastElementChild) addRow();
+}
+
+// If exactly one species matches the typed text, accept it
+function autocompleteCode(inp) {
+  const t = inp.value.trim().toUpperCase();
+  if (!t || t in speciesLookup) return;
+  const hits = Object.keys(speciesLookup).filter(c => c.includes(t) || speciesLookup[c].toUpperCase().includes(t));
+  if (hits.length === 1) { inp.value = hits[0]; commitCode(inp.closest("tr")); }
+}
+
+/* ---------- Delete / insert row ---------- */
+tbody.addEventListener("focusin", e => lastRow = e.target.closest("tr"));
+
+function deleteRow(tr) {
+  if (!tr || !tr.isConnected) return;
+  if (tr === tbody.lastElementChild) { statusEl.textContent = "Can't delete the blank end row"; return; }
+  const i = [...tbody.children].indexOf(tr);
+  tr.remove(); lastRow = null;
+  moveGrid(Math.min(i, tbody.children.length - 1), 2);
+  statusEl.textContent = "Row deleted";
+}
+
+function insertRowBelow(tr) {
+  if (!tr || !tr.isConnected) tr = tbody.lastElementChild;
+  const inp = tr.querySelector(".code-input"), wasLast = tr === tbody.lastElementChild;
+  if (inp.value.trim() && inp.value.trim().toUpperCase() !== inp.dataset.code) {   // only resolve a code not yet looked up
+    autocompleteCode(inp);                     // accept a unique partial match
+    commitCode(tr);
+  }
+  if (!(wasLast && tr.nextElementSibling)) tr.after(addRow());   // commit may already have added the end row
+  moveGrid([...tbody.children].indexOf(tr) + 1, 2);
+}
+
+tbody.addEventListener("click", e => e.target.classList.contains("flag-cell") && e.target.classList.toggle("on"));
+tbody.addEventListener("focusout", e => {   // safety net: whenever the code cell is left, make sure its name is filled
+  const el = e.target;
+  if (el.classList.contains("code-input") && el.value.trim().toUpperCase() !== (el.dataset.code ?? "")) commitCode(el.closest("tr"));
+});
+tbody.addEventListener("change", e => e.target.classList.contains("code-input") && commitCode(e.target.closest("tr")));
+// choosing an option from the popup list fires "input" without a typed character
+tbody.addEventListener("input", e => {
+  if (e.target.classList.contains("code-input") && (!e.inputType || e.inputType === "insertReplacementText")) commitCode(e.target.closest("tr"));
 });
 
-/* ---------- Save / Open transect.csv ---------- */
+document.addEventListener("keydown", e => {
+  const t = e.target, row = t.closest?.("tr");
+  if (!row || row.parentElement !== tbody) return;
+  if (e.ctrlKey && e.key === "Delete") { e.preventDefault(); return deleteRow(row); }
+  if (e.ctrlKey && e.key === "Enter") { e.preventDefault(); return insertRowBelow(row); }
+  if (e.ctrlKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {   // jump to species code / end of row
+    e.preventDefault();
+    if (isCode && e.key === "ArrowRight") autocompleteCode(t);
+    const rowIdx = [...tbody.children].indexOf(row);
+    return moveGrid(rowIdx, e.key === "ArrowLeft" ? 2 : cellsOf(row).length - 1);
+  }
+  const isFlag = t.classList.contains("flag-cell"), isCode = t.classList.contains("code-input");
+  if (isFlag && e.key === " ") { e.preventDefault(); return t.classList.toggle("on"); }
+  const moves = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0], Enter: isFlag ? null : [1, 0] };
+  const m = moves[e.key];
+  if (!m) return;
+  if (isCode) { if (e.key === "Enter" && t.value.trim()) commitCode(row); if (e.key === "ArrowRight") autocompleteCode(t); }
+  e.preventDefault();
+  moveGrid([...tbody.children].indexOf(row) + m[0], cellsOf(row).indexOf(t) + m[1]);
+});
+
+/* ---------- Save / Open ---------- */
 async function saveTransect() {
-
-  const header = [
-    "Transect",
-    "Intercept",
-    "SpeciesCode",
-    "SpeciesName",
-    "Ring",
-    "Rooted"
-  ];
-
-  for (let h = STEP; h <= MAXH; h += STEP) {
-    header.push(h);
-  }
-
-  const lines = [header.join(",")];
-
-  let count = 0;
-
+  const lines = [["Transect", "Intercept", "SpeciesCode", "SpeciesName", "Ring", "Rooted",
+    ...Array.from({ length: MAXH / STEP }, (_, i) => (i + 1) * STEP)].join(",")];
   for (const tr of tbody.children) {
-
-    const code =
-      tr.querySelector(".code-input").value.trim();
-
+    const code = tr.querySelector(".code-input").value.trim();
     if (!code) continue;
-
-    const cells = getGridCells(tr);
-
-    const name =
-      tr.querySelector(".name-cell").textContent;
-
-    const rec = [
-      tr.querySelector(".plot-input").value,
-      tr.querySelector(".intr-input").value,
-      code,
-      name === "Unknown Code" ? "" : name
-    ];
-
-    cells
-      .slice(3)
-      .forEach(c =>
-        rec.push(
-          c.classList.contains("on") ? 1 : ""
-        )
-      );
-
-    lines.push(rec.map(csvField).join(","));
-
-    count++;
+    const name = tr.querySelector(".name-cell").textContent;
+    lines.push([tr.querySelector(".plot-input").value, tr.querySelector(".intr-input").value, code,
+      name === "Unknown Code" ? "" : name,
+      ...[...tr.querySelectorAll(".flag-cell")].map(c => c.classList.contains("on") ? 1 : "")].map(csvField).join(","));
   }
+  const count = lines.length - 1, text = lines.join("\r\n") + "\r\n", d = new Date();
+  const name = `transect_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}.csv`;
 
-  const text = lines.join("\r\n") + "\r\n";
-
-  const now = new Date();
-
-  const stamp =
-    now.getFullYear() +
-    String(now.getMonth() + 1).padStart(2, "0") +
-    String(now.getDate()).padStart(2, "0") +
-    "_" +
-    String(now.getHours()).padStart(2, "0") +
-    String(now.getMinutes()).padStart(2, "0");
-
-  const defaultFilename =
-    `transect_${stamp}.csv`;
-
-  try {
-
-    // Modern Save As dialog
-    if (window.showSaveFilePicker) {
-
-      const handle =
-        await window.showSaveFilePicker({
-
-          suggestedName: defaultFilename,
-
-          types: [{
-            description: "CSV files",
-            accept: {
-              "text/csv": [".csv"]
-            }
-          }]
-        });
-
-      const writable =
-        await handle.createWritable();
-
-      await writable.write(text);
-
-      await writable.close();
-
-      statusEl.textContent =
-        `Saved ${count} rows`;
-
+  if (window.showSaveFilePicker) {
+    try {
+      const w = await (await showSaveFilePicker({ suggestedName: name, types: [{ description: "CSV files", accept: { "text/csv": [".csv"] } }] })).createWritable();
+      await w.write(text); await w.close();
+      statusEl.textContent = `Saved ${count} rows`;
       return;
+    } catch (err) {
+      if (err.name === "AbortError") { statusEl.textContent = "Save cancelled"; return; }
+      console.error(err);
     }
-
-  } catch (err) {
-
-    // User cancelled dialog
-    if (err.name === "AbortError") {
-      statusEl.textContent =
-        "Save cancelled";
-      return;
-    }
-
-    console.error(err);
   }
-
-  // Fallback for browsers without Save Picker
-
-  const filename =
-    prompt(
-      "Save CSV as:",
-      defaultFilename
-    );
-
-  if (!filename) {
-    statusEl.textContent =
-      "Save cancelled";
-    return;
-  }
-
-  const blob =
-    new Blob(
-      [text],
-      { type: "text/csv" }
-    );
-
-  const a =
-    document.createElement("a");
-
-  a.href =
-    URL.createObjectURL(blob);
-
-  a.download =
-    filename.endsWith(".csv")
-      ? filename
-      : filename + ".csv";
-
-  document.body.appendChild(a);
-
-  a.click();
-
-  a.remove();
-
-  setTimeout(
-    () => URL.revokeObjectURL(a.href),
-    1000
-  );
-
-  statusEl.textContent =
-    `Saved ${count} rows`;
+  const fn = prompt("Save CSV as:", name);   // fallback for browsers without the Save Picker
+  if (!fn) { statusEl.textContent = "Save cancelled"; return; }
+  const a = Object.assign(document.createElement("a"), {
+    href: URL.createObjectURL(new Blob([text], { type: "text/csv" })),
+    download: fn.endsWith(".csv") ? fn : fn + ".csv"
+  });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  statusEl.textContent = `Saved ${count} rows`;
 }
 
 function openTransectFromText(text) {
-  const rows = parseCSV(text);
+  const rows = parseCSV(text).slice(1);
   tbody.innerHTML = "";
-  let lastPlot = "", lastIntr = "", n = 0;
-  for (let i = 1; i < rows.length; i++) {
-    const r = rows[i];
-    const flags = [];
-   for (let k = 0; k < NFLAGS; k++) {flags.push((r[4 + k] || "").trim() === "1");}
-    lastPlot = r[0] || ""; lastIntr = r[1] || "";
-    const tr = addRow(lastPlot, lastIntr, (r[2] || "").trim().toUpperCase(), flags);
-    // If no species list is loaded, fall back to the name stored in the file
-    const nameTd = tr.querySelector(".name-cell");
-    if (!Object.keys(speciesLookup).length && r[3]) {
-      nameTd.textContent = r[3];
-      nameTd.classList.remove("unknown");
+  for (const r of rows) {
+    const flags = r.slice(4, 4 + NFLAGS).map(x => x.trim() === "1");
+    const tr = addRow(r[0] || "", r[1] || "", (r[2] || "").trim().toUpperCase(), flags);
+    // With no species list loaded, fall back to the name stored in the file
+    if (Object.keys(speciesLookup).length <= 1 && r[3]) {
+      const td = tr.querySelector(".name-cell");
+      td.textContent = r[3]; td.classList.remove("unknown");
     }
-    n++;
   }
   addRow();
-  statusEl.textContent = "Opened " + n + " rows";
+  statusEl.textContent = `Opened ${rows.length} rows`;
 }
 
-/* ---------- Toolbar wiring ---------- */
-const fSpecies = document.getElementById("file-species");
-const fOpen = document.getElementById("file-open");
-
-function applySpecies(text) {
-
-  loadSpeciesFromText(text);
-
-  for (const tr of tbody.children) {
-    applyName(
-      tr.querySelector(".code-input"),
-      tr.querySelector(".name-cell")
-    );
-  }
+/* ---------- Toolbar ---------- */
+$("btn-species").onclick = () => $("file-species").click();
+$("btn-open").onclick = () => $("file-open").click();
+$("btn-save").onclick = saveTransect;
+$("btn-del").onclick = () => deleteRow(lastRow);
+$("btn-ins").onclick = () => insertRowBelow(lastRow);
+for (const [id, fn] of [["file-species", applySpecies], ["file-open", openTransectFromText]]) {
+  $(id).addEventListener("change", async e => {
+    const f = e.target.files[0];
+    if (f) fn(await f.text());
+    e.target.value = "";
+  });
 }
-
-      
-document.getElementById("btn-species").onclick = () => fSpecies.click();
-document.getElementById("btn-open").onclick = () => fOpen.click();
-document.getElementById("btn-save").onclick = saveTransect;
-
-
-
-fSpecies.addEventListener("change", async () => {
-
-  if (!fSpecies.files[0]) return;
-
-  applySpecies(
-    await readFile(fSpecies.files[0])
-  );
-
-  statusEl.textContent =
-    `${Object.keys(speciesLookup).length} species codes loaded`;
-
-  fSpecies.value = "";
-});
-
-
-
-fOpen.addEventListener("change", async () => {
-  if (!fOpen.files[0]) return;
-  openTransectFromText(await readFile(fOpen.files[0]));
-  fOpen.value = "";
-});
-
-
-speciesLookup["DEAD"] = "Dead";
 
 rebuildDatalist();
-
-statusEl.textContent =
-  "Load NVS names csv";
-
 addRow();
- 
-
-initialise();
 </script>
 </body>
 </html>
