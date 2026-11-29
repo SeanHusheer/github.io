@@ -177,6 +177,7 @@ tbody.addEventListener("input", e => {
 document.addEventListener("keydown", e => {
   const t = e.target, row = t.closest?.("tr");
   if (!row || row.parentElement !== tbody) return;
+  const isFlag = t.classList.contains("flag-cell"), isCode = t.classList.contains("code-input");
   if (e.ctrlKey && e.key === "Delete") { e.preventDefault(); return deleteRow(row); }
   if (e.ctrlKey && e.key === "Enter") { e.preventDefault(); return insertRowBelow(row); }
   if (e.ctrlKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {   // jump to species code / end of row
