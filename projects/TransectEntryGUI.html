@@ -109,8 +109,46 @@ function readFile(file) {
 
 async function loadDefaultSpeciesFile() {
 
-  // 1. Try saved species list first
-  const savedCSV = localStorage.getItem("speciesCSV");
+  // Web-hosted version
+  if (window.location.protocol !== "file:") {
+
+    try {
+
+      const response =
+        await fetch(
+          "CurrentNVSNames.csv?ts=" + Date.now()
+        );
+
+      if (!response.ok) {
+        throw new Error(
+          `HTTP ${response.status}`
+        );
+      }
+
+      const text =
+        await response.text();
+
+      applySpecies(text, true);
+
+      localStorage.setItem(
+        "speciesCSV",
+        text
+      );
+
+      statusEl.textContent =
+        `${Object.keys(speciesLookup).length} species codes loaded`;
+
+      return;
+
+    } catch (err) {
+
+      console.error(err);
+    }
+  }
+
+  // Local/offline version
+  const savedCSV =
+    localStorage.getItem("speciesCSV");
 
   if (savedCSV) {
 
@@ -122,49 +160,13 @@ async function loadDefaultSpeciesFile() {
     return;
   }
 
-  // 2. If running from a web server, try CurrentNVSNames.csv
-  if (window.location.protocol !== "file:") {
-
-    try {
-
-      const response = await fetch("CurrentNVSNames.csv");
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const text = await response.text();
-
-      applySpecies(text, true);
-
-      // Save for future offline use
-      localStorage.setItem("speciesCSV", text);
-
-      statusEl.textContent =
-        `${Object.keys(speciesLookup).length} species codes loaded`;
-
-      return;
-
-    }
-    catch(err) {
-
-      console.error(err);
-    }
-  }
-
-  // 3. Nothing available
   speciesLookup["DEAD"] = "Dead";
+
   rebuildDatalist();
 
   statusEl.textContent =
     "Click 'Load NVS names csv' to select CurrentNVSNames.csv";
 }
-  
-
-
-
-
-
   
   
 /* ---------- Species list ---------- */
