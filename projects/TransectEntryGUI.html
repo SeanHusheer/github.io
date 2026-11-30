@@ -14,7 +14,7 @@ th,td{border:1px solid #bbb;white-space:nowrap;padding:0}
 th{position:sticky;top:0;background:#ececec;z-index:20;padding:2px;font-size:12px;white-space:normal}
 input{width:100%;box-sizing:border-box;border:none;padding:4px;font-size:14px}
 .s1,.s2,.s3,.s4{position:sticky;background:#fff;z-index:10;width:var(--w);min-width:var(--w);max-width:var(--w)}
-.s1{left:0;--w:50px}.s2{left:50px;--w:56px}.s3{left:106px;--w:70px}.s4{left:176px;--w:180px}
+.s1{left:0;--w:40px}.s2{left:40px;--w:20px}.s3{left:60px;--w:70px}.s4{left:130px;--w:140px} /*Widths of first four columns*/
 th.s1,th.s2,th.s3,th.s4{z-index:30;background:#ececec}
 .name-cell{background:#f5f5f5;padding-left:6px;overflow:hidden;text-overflow:ellipsis}
 .unknown{background:#ffd8d8;color:red;font-weight:bold}
@@ -248,6 +248,13 @@ function openTransectFromText(text) {
   statusEl.textContent = `Opened ${rows.length} rows`;
 }
 
+  // Avoid loss of data with MS edge with inadvertant press the left arrow "click to go back" button. 
+history.pushState(null, "", location.href);
+window.addEventListener("popstate", () => {
+  history.pushState(null, "", location.href);
+});
+
+  
 /* ---------- Toolbar ---------- */
 $("btn-species").onclick = () => $("file-species").click();
 $("btn-open").onclick = () => $("file-open").click();
