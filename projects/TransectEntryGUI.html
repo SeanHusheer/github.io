@@ -27,12 +27,15 @@ tr:nth-child(10n) td{border-bottom:2px solid #555}
 </head>
 <body>
 <div id="toolbar">
-  <button id="btn-species">Load SppNames csv</button>
-  <button id="btn-open">Open transect.csv</button>
-  <button id="btn-save">Save transect.csv</button>
-  <button id="btn-del" title="Ctrl+Delete">Delete row</button>
-  <button id="btn-ins" title="Ctrl+Enter">Insert row below</button>
-  <span id="status">Load NVS names csv</span>
+<button id="btn-species">Load Specie Names csv</button>
+<button id="btn-open">Open Data .csv</button>
+<button id="btn-save">Save Data .csv</button>
+<button id="btn-save-draft">Save temporary draft</button>
+<button id="btn-load-draft">Refresh lost draft</button>
+<button id="btn-del" title="Ctrl+Delete">Delete row</button>
+<button id="btn-ins" title="Ctrl+Enter">Insert row below</button>
+<span id="status">Load species names csv</span>
+
 </div>
 <input type="file" id="file-species" accept=".csv,text/csv" hidden>
 <input type="file" id="file-open" accept=".csv,text/csv" hidden>
@@ -248,11 +251,11 @@ function openTransectFromText(text) {
   statusEl.textContent = `Opened ${rows.length} rows`;
 }
 
-  // Avoid loss of data with MS edge with inadvertant press the left arrow "click to go back" button. 
-history.pushState(null, "", location.href);
-window.addEventListener("popstate", () => {
-  history.pushState(null, "", location.href);
-});
+//   // Avoid loss of data with MS edge with inadvertant press the left arrow "click to go back" button. 
+// history.pushState(null, "", location.href);
+// window.addEventListener("popstate", () => {
+//   history.pushState(null, "", location.href);
+// });
 
   
 /* ---------- Toolbar ---------- */
@@ -269,8 +272,150 @@ for (const [id, fn] of [["file-species", applySpecies], ["file-open", openTranse
   });
 }
 
+// /* ---------- Automatic draft save ---------- */
+
+// function exportTransect() {
+//   const lines = [[
+//     "Transect","Intercept","SpeciesCode","SpeciesName",
+//     "Ring","Rooted",
+//     ...Array.from({length: MAXH / STEP}, (_, i) => (i + 1) * STEP)
+//   ].join(",")];
+
+//   for (const tr of tbody.children) {
+//     const code = tr.querySelector(".code-input").value.trim();
+//     if (!code) continue;
+
+//     const name = tr.querySelector(".name-cell").textContent;
+
+//     lines.push([
+//       tr.querySelector(".plot-input").value,
+//       tr.querySelector(".intr-input").value,
+//       code,
+//       name === "Unknown Code" ? "" : name,
+//       ...[...tr.querySelectorAll(".flag-cell")]
+//         .map(c => c.classList.contains("on") ? 1 : "")
+//     ].map(csvField).join(","));
+//   }
+
+//   return lines.join("\r\n") + "\r\n";
+// }
+
+// function saveDraft() {
+//   try {
+//     localStorage.setItem("transectDraft", exportTransect());
+//   } catch (e) {}
+// }
+
+// function loadDraft() {
+//   try {
+//     const draft = localStorage.getItem("transectDraft");
+//     if (draft) {
+//       openTransectFromText(draft);
+//       statusEl.textContent = "Draft restored";
+//       return true;
+//     }
+//   } catch (e) {}
+//   return false;
+// }
+
+// function clearDraft() {
+//   try {
+//     localStorage.removeItem("transectDraft");
+//   } catch (e) {}
+// }
+
+// /* Save whenever anything changes */
+// tbody.addEventListener("input", saveDraft);
+// tbody.addEventListener("click", saveDraft);
+
+// /* Also save periodically */
+// setInterval(saveDraft, 5000);
+
+// /* Clear draft after successful Save As */
+// const originalSaveTransect = saveTransect;
+// saveTransect = async function() {
+//   await originalSaveTransect();
+//   clearDraft();
+// };
+
+
+//   rebuildDatalist();
+
+// if (!loadDraft()) {
+//   addRow();
+// } /script>
+
+/* ---------- Draft save/load ---------- */
+
+function exportTransect() {
+  const lines = [[
+    "Transect","Intercept","SpeciesCode","SpeciesName",
+    "Ring","Rooted",
+    ...Array.from({length: MAXH / STEP}, (_, i) => (i + 1) * STEP)
+  ].join(",")];
+
+  for (const tr of tbody.children) {
+    const code = tr.querySelector(".code-input").value.trim();
+    if (!code) continue;
+
+    const name = tr.querySelector(".name-cell").textContent;
+
+    lines.push([
+      tr.querySelector(".plot-input").value,
+      tr.querySelector(".intr-input").value,
+      code,
+      name === "Unknown Code" ? "" : name,
+      ...[...tr.querySelectorAll(".flag-cell")]
+        .map(c => c.classList.contains("on") ? 1 : "")
+    ].map(csvField).join(","));
+  }
+
+  return lines.join("\r\n") + "\r\n";
+}
+
+function saveDraft() {
+  try {
+    localStorage.setItem("transectDraft", exportTransect());
+    statusEl.textContent = "Draft saved";
+  } catch (e) {
+    statusEl.textContent = "Draft save failed";
+  }
+}
+
+function loadDraft() {
+  try {
+    const draft = localStorage.getItem("transectDraft");
+
+    if (!draft) {
+      statusEl.textContent = "No draft found";
+      return;
+    }
+
+    openTransectFromText(draft);
+    statusEl.textContent = "Draft restored";
+
+  } catch (e) {
+    statusEl.textContent = "Draft restore failed";
+  }
+}
+
+$("btn-save-draft").onclick = saveDraft;
+$("btn-load-draft").onclick = loadDraft;
+
+/* Autosave every 3 minutes */
+setInterval(() => {
+  try {
+    localStorage.setItem("transectDraft", exportTransect());
+  } catch (e) {}
+}, 180000);
+  
+
+
 rebuildDatalist();
 addRow();
 </script>
+
 </body>
 </html>
+
+  
