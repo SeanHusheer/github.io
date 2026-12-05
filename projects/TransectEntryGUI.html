@@ -172,7 +172,9 @@ function autocompleteCode(inp) {
 
 // Transect: starts with a letter, then letters, digits or underscore only.
 // (Safe for R and Linux: no leading - or <, no spaces, no odd symbols.)
-const TRANSECT_RE  = /^[A-Za-z0-9_][A-Za-z0-9_]*$/; //purely numeric transects allowed
+
+// Transect: must start with a letter or digit; after that letters, digits, _, - and spaces are allowed.
+const TRANSECT_RE = /^[A-Za-z0-9][A-Za-z0-9 _()-]*$/;
 
 // Intercept: whole number 0-100, no leading zeros (so "5" is fine, "05" is not)
 const INTERCEPT_RE = /^(100|[1-9]?\d)$/;
@@ -185,8 +187,8 @@ function validateCell(el) {
   const ok = v === "" || (isPlot ? TRANSECT_RE : INTERCEPT_RE).test(v);
   el.classList.toggle("bad", !ok);
   el.title = ok ? "" : isPlot
-    ? "Transect: start with a letter, then letters, digits or _ only"
-    : "Intercept: whole number from 0 to 100";
+    ? "Transect names must start with a letter or number" // G1, G-1, G 1 are different. Use G1
+    : "Intercept must be an integer from 0 to 100";
   return ok;
 }
 
@@ -204,10 +206,34 @@ function firstInvalid() {
   return null;
 }
 
-// While typing: strip disallowed characters, then re-validate
+
+const WARN_FIRST = "Letters and numbers only";
+const WARN_REST  = "Letters, numbers, space, _ - ( ) only";
+
+// Show a warning in the status bar (orange) for 3 seconds
+let warnTimer;
+function warn(msg) {
+  statusEl.textContent = msg;
+  statusEl.style.color = "#ffb347";
+  clearTimeout(warnTimer);
+  warnTimer = setTimeout(() => {
+    statusEl.style.color = "";
+    if (statusEl.textContent === msg) statusEl.textContent = "";
+  }, 3000);
+}
+
+// While typing: strip disallowed characters (with a warning), then re-validate
 tbody.addEventListener("input", e => {
   const el = e.target;
-  if (el.classList.contains("plot-input")) el.value = el.value.replace(/[^A-Za-z0-9_]/g, "");
+  if (el.classList.contains("plot-input")) {
+    const raw = el.value;
+    const clean = raw.replace(/[^A-Za-z0-9 _()-]/g, "")   // remove disallowed characters
+                     .replace(/^[^A-Za-z0-9]+/, "");      // first character must be a letter or number
+    if (clean !== raw) {
+      warn(/^[A-Za-z0-9]/.test(raw) ? WARN_REST : WARN_FIRST);
+      el.value = clean;
+    }
+  }
   else if (el.classList.contains("intr-input")) el.value = el.value.replace(/\D/g, "").slice(0, 3);
   else return;
   validateCell(el);
