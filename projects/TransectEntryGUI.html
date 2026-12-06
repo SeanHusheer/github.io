@@ -45,6 +45,7 @@ input.bad{background:#ffd8d8;color:red;font-weight:bold}         /* invalid Tran
  <!-- HTML STRUCTURE -->
  <!-- ===================================================================== -->
  <div id="toolbar">
+  <button id="btn-site">Load Site csv</button>
   <button id="btn-species">Load Specie Names csv</button>
   <button id="btn-open">Open Data .csv</button>
   <button id="btn-save">Save Data .csv</button>
@@ -52,13 +53,15 @@ input.bad{background:#ffd8d8;color:red;font-weight:bold}         /* invalid Tran
   <button id="btn-load-draft">Refresh lost draft</button>
   <button id="btn-del" title="Ctrl+Delete">Delete row</button>
   <button id="btn-ins" title="Ctrl+Enter">Insert row below</button>
-  <span id="status">Load species names csv</span>
+  <span id="status">Load Site csv, then species names csv</span>
 </div>
 
 <!-- Hidden file pickers, triggered by the toolbar buttons -->
+<input type="file" id="file-site" accept=".csv,text/csv" hidden>
 <input type="file" id="file-species" accept=".csv,text/csv" hidden>
 <input type="file" id="file-open" accept=".csv,text/csv" hidden>
 <datalist id="species-list"></datalist>
+<datalist id="transect-list"></datalist>
 
 <div class="table-container"><table>
   <thead><tr id="header-row">
@@ -80,6 +83,7 @@ const STEP = 5, MAXH = 500;               // height columns: 5, 10, ... 500
 const NFLAGS = 2 + MAXH / STEP;           // flag columns = Ring + Rooted + one per height
 
 const tbody = $("tbody"), statusEl = $("status");
+let siteTransects = null;                 // Set of Transect names from the Site .csv (null = not loaded, no check)
 const pad2 = n => String(n).padStart(2, "0");
 
 let speciesLookup = { DEAD: "Dead" };     // species code -> species name (DEAD is always available)
@@ -185,11 +189,13 @@ function validateCell(el) {
   const v = el.value.trim();
   const isPlot = el.classList.contains("plot-input");
   const ok = v === "" || (isPlot ? TRANSECT_RE : INTERCEPT_RE).test(v);
-  el.classList.toggle("bad", !ok);
-  el.title = ok ? "" : isPlot
-    ? "Transect names must start with a letter or number" // G1, G-1, G 1 are different. Use G1
-    : "Intercept must be an integer from 0 to 100";
-  return ok;
+  const unknown = ok && isPlot && v !== "" && siteTransects && !siteTransects.has(v);   // not in the Site file
+  el.classList.toggle("bad", !ok || !!unknown);
+  el.title = !ok ? (isPlot
+    ? "Transect names must start with a letter or number"
+    : "Intercept must be an integer from 0 to 100")
+    : unknown ? "Transect is not in the Site data file (warning only - you can still save)" : "";
+  return ok;                      // an unknown Transect is a red warning only: it never blocks saving
 }
 
 // Find the first invalid or missing Transect/Intercept in rows that have a species code.
@@ -206,6 +212,29 @@ function firstInvalid() {
   return null;
 }
 
+
+
+/* ---------- Site list: Transect names must exist in the Site data .csv ---------- */
+// Load the Site data .csv (from the Site entry GUI). Uses the "Transect" column, else column 1.
+function applySite(text) {
+  const rows = parseCSV(text), head = (rows[0] || []).map(x => x.trim().toLowerCase());
+  let ci = head.indexOf("transect"), start = 1;
+  if (ci < 0) [ci, start] = [0, 0];
+  siteTransects = new Set();
+  for (const r of rows.slice(start)) { const t = (r[ci] || "").trim(); if (t) siteTransects.add(t); }
+  $("transect-list").replaceChildren(...[...siteTransects].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+    .map(t => Object.assign(document.createElement("option"), { value: t })));
+  let off = 0;
+  for (const el of tbody.querySelectorAll(".plot-input")) if (!validateCell(el)) off++;   // re-check existing rows
+  statusEl.textContent = `${siteTransects.size} Site transects loaded` + (off ? ` - ${off} row(s) not in Site list (red)` : "");
+}
+
+// Note for the status bar after saving: rows whose Transect is not in the Site list (warning only, never blocks saving)
+function unkNote() {
+  let n = 0;
+  for (const tr of tbody.children) if (tr.querySelector(".code-input").value.trim() && tr.querySelector(".plot-input").classList.contains("bad")) n++;
+  return n ? ` - note: ${n} row(s) have a Transect not in the Site list` : "";
+}
 
 const WARN_FIRST = "Letters and numbers only";
 const WARN_REST  = "Letters, numbers, space, _ - ( ) only";
@@ -258,8 +287,8 @@ function moveGrid(r, c) {
 // Create a row (optionally pre-filled) and append it to the table
 function addRow(plot = "", intr = "", code = "", flags = []) {
   const tr = document.createElement("tr");
-  const inp = (cls, v, list) => `<td class="${cls[0]}"><input class="${cls[1]}" value="${v.split(Q).join("&quot;")}"${list ? ' list="species-list"' : ""}></td>`;
-  tr.innerHTML = inp(["s1", "plot-input"], plot) + inp(["s2", "intr-input"], intr) + inp(["s3", "code-input"], code, true)
+  const inp = (cls, v, list) => `<td class="${cls[0]}"><input class="${cls[1]}" value="${v.split(Q).join("&quot;")}"${list ? ` list="${list}"` : ""}></td>`;
+  tr.innerHTML = inp(["s1", "plot-input"], plot, "transect-list") + inp(["s2", "intr-input"], intr) + inp(["s3", "code-input"], code, "species-list")
     + '<td class="s4 name-cell"></td>'
     + Array.from({ length: NFLAGS }, (_, i) => `<td class="flag-cell${flags[i] ? " on" : ""}" tabindex="0"></td>`).join("");
   tbody.appendChild(tr);
@@ -403,7 +432,7 @@ async function saveTransect() {
     try {
       const w = await (await showSaveFilePicker({ suggestedName: name, types: [{ description: "CSV files", accept: { "text/csv": [".csv"] } }] })).createWritable();
       await w.write(text); await w.close();
-      statusEl.textContent = `Saved ${count} rows`;
+      statusEl.textContent = `Saved ${count} rows` + unkNote();
       return;
     } catch (err) {
       if (err.name === "AbortError") { statusEl.textContent = "Save cancelled"; return; }
@@ -420,7 +449,7 @@ async function saveTransect() {
   });
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  statusEl.textContent = `Saved ${count} rows`;
+  statusEl.textContent = `Saved ${count} rows` + unkNote();
 }
 
 // Replace the table contents with rows from CSV text (also used to restore drafts)
@@ -476,6 +505,7 @@ setInterval(() => {
    10. TOOLBAR: wire up the buttons
    ===================================================================== */
 
+$("btn-site").onclick       = () => $("file-site").click();
 $("btn-species").onclick    = () => $("file-species").click();
 $("btn-open").onclick       = () => $("file-open").click();
 $("btn-save").onclick       = saveTransect;
@@ -485,7 +515,7 @@ $("btn-del").onclick        = () => deleteRow(lastRow);
 $("btn-ins").onclick        = () => insertRowBelow(lastRow);
 
 // When a file is chosen, read it and pass the text to the right handler
-for (const [id, fn] of [["file-species", applySpecies], ["file-open", openTransectFromText]]) {
+for (const [id, fn] of [["file-site", applySite], ["file-species", applySpecies], ["file-open", openTransectFromText]]) {
   $(id).addEventListener("change", async e => {
     const f = e.target.files[0];
     if (f) fn(await f.text());
