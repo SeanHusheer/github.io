@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NVS metadata entry</title>
+<style>
+body{margin:0;font-family:Arial,sans-serif}
+#toolbar{position:fixed;top:0;left:0;right:0;height:36px;background:#333;color:#fff;display:flex;align-items:center;gap:8px;padding:0 8px;z-index:100;font-size:13px;overflow:hidden;white-space:nowrap}
+#toolbar button{padding:4px 10px;cursor:pointer}
+#toolbar button.on{background:#2d6cdf;color:#fff}
+#preview{opacity:.8;overflow:hidden;text-overflow:ellipsis;max-width:30vw}
+#status{margin-left:auto;opacity:.85}
+.table-container{position:absolute;top:36px;bottom:0;left:0;right:0;overflow:auto;display:none}
+table{border-collapse:collapse}
+th,td{border:1px solid #bbb;padding:0}
+th{position:sticky;top:0;background:#ececec;z-index:20;padding:2px;font-size:12px}
+td.lbl{padding:4px 8px;font-size:13px;background:#f6f6f6;white-space:nowrap}
+td.lbl.req{font-weight:bold}
+td.note{padding:4px 8px;font-size:12px;color:#555;min-width:260px;max-width:520px}
+input{width:100%;box-sizing:border-box;border:none;padding:4px;font-size:14px}
+input.bad{background:#ffd8d8;color:red;font-weight:bold}
+#menu{display:none;position:fixed;z-index:200;background:#fff;border:1px solid #555;box-shadow:0 3px 10px rgba(0,0,0,.3);overflow-y:auto;font-size:14px}
+#menu div{padding:3px 8px;cursor:pointer;white-space:nowrap}
+#menu div.cur{font-weight:bold}
+#menu div.sel{background:#2d6cdf;color:#fff}
+#menu .sub{opacity:.6;font-size:12px}
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <button id="tab-project" class="on">Project</button>
+  <button id="tab-people">People</button>
+  <button id="tab-methods">Methods</button>
+  <span>|</span>
+  <button id="btn-open">Open CSVs</button>
+  <button id="btn-save">Export all CSVs</button>
+  <button id="btn-save-draft">Save temporary draft</button>
+  <button id="btn-load-draft">Refresh lost draft</button>
+  <button id="btn-del" title="Ctrl+Delete">Delete row</button>
+  <button id="btn-ins" title="Ctrl+Enter">Insert row below</button>
+  <span id="preview"></span>
+  <span id="status">Ready</span>
+</div>
+<input type="file" id="file-open" accept=".csv,text/csv" multiple hidden>
+
+<script>
+const $ = id => document.getElementById(id), statusEl = $("status"), pad2 = n => String(n).padStart(2, "0");
+
+/* ---------------- lists copied from the NVS Metadata/Create form ---------------- */
+const YN = ["Yes", "No"];
+const VEG = ["Forest", "Scrub", "Grassland", "Other"];
+const OPS = ["Northern North Island", "Auckland", "Hauraki-Waikato-Taranaki", "Central North Island", "Te Urewera", "Eastern North Island", "Lower North Island", "Northern South Island", "Western South Island", "Eastern South Island", "Southern South Island"];  // DOC Operations Regions, north to south
+// Ecological regions and districts (McEwen 1987), north to south
+const EDRAW = `Kermadec:Kermadec;Three Kings:Three Kings;Te Paki:Te Paki;Aupouri:Aupouri;Western Northland:Maungataniwha|Hokianga|Tutamoe|Tangihua;Eastern Northland:Eastern Northland and Islands|Taranga;Poor Knights:Poor Knights;Kaipara:Kaipara;Auckland:Rodney|Waitakere|Tamaki|Rangitoto|Inner Gulf Islands|Awhitu|Manukau|Hunua;Coromandel:Little Barrier|Great Barrier|Colville|Mercury Islands|Thames|Tairua|Waihi|Te Aroha|Mayor;Waikato:Meremere|Hapuakohe|Hauraki|Hamilton|Hinuera|Maungatautari|Waipa;Tainui:Raglan|Kawhia|Herangi;Northern Volcanic Plateau:Motiti|Tauranga|Otanewainuku|Rotorua|White Island;Whakatane:Te Teko|Taneatua|Opotiki;Western Volcanic Plateau:Ranginui|Pureora|Tokoroa;Central Volcanic Plateau:Atiamuri|Taupo;Eastern Volcanic Plateau:Kaingaroa|Whirinaki;Tongariro:Tongariro;Raukumara:Waioeka|Motu;East Cape:Pukeamaru|Waiapu|Turanga;Urewera:Waimana|Ikawhenua|Waikaremoana;Wairoa:Tiniroto|Mahia|Waihua;King Country:Waitomo|Taumarunui;Taranaki:North Taranaki|Matemateāonga;Egmont:Egmont;Moawhango:Moawhango;Kaimanawa:Kaimanawa;Ruahine:Ruahine;Hawkes Bay:Maungaharuru|Heretaunga;Rangitikei:Rangitikei;Manawatu:Manawatu Plains|Foxton;Manawatu Gorge:Manawatu Gorge North|Manawatu Gorge South;Pahiatua:Woodville|Puketoi;Eastern Hawkes Bay:Eastern Hawkes Bay;Eastern Wairarapa:Eastern Wairarapa;Wairarapa Plains:Wairarapa Plains;Aorangi:Aorangi;Tararua:Tararua;Sounds-Wellington:Wellington|Cook Strait|Sounds|D'Urville;Richmond:Pelorus|Para|Fishtail;Wairau:Blenheim|Wither Hills|Grassmere|Flaxbourne|Hillersden;Inland Marlborough:Waihopai|Medway|Bounds|George;Molesworth:Sedgemere|Balaclava|Miromiro;Clarence:Tapuaenuku|Dillon|Manakau;Kaikoura:Kekerengu|Aniseed|Kowhai;North-West Nelson:West Whanganui|Wakamarama|Golden Bay|Totaranui|Heaphy|Wangapeka|Arthur|Karamea|Matiri;Nelson:Motueka|Moutere|Bryant|Red Hills;North Westland:Ngakawau|Foulwind|Buller|Reefton|Punakaiki|Maimai|Totara Flat|Blackball|Hochstetter|Greymouth|Brunner;Spenser:Rotoroa|Travers|Ella|Lewis|Hope;Whataroa:Hokitika|Whitcombe|Harihari|Wilberg|Waiho|Glaciers|Karangarua|Mahitahi;Aspiring:Paringa|Mataketake|Landsborough|Haast|Okuru|Arawata|Dart;Lowry:Hundalee|Leslie|Culverden|Waiau|Cheviot|Motunau|Waikari;Hawdon:Minchin|Arthur's Pass;Puketeraki:Sumner|Poulter|Cass|Torlesse|Craigieburn|Coleridge;Canterbury Foothills:Ashley|Oxford|Whitecliffs;Canterbury Plains:High Plains|Low Plains|Ellesmere;Banks:Port Hills|Herbert|Akaroa;D'Archiac:Browning|Armoury|Mt Cook;Heron:Mathias|Mt Mutt|Arrowsmith|Hakatere|Two Thumb;Tasman:Godley|Dobson;Pareora:Orari|Fairlie|Geraldine|Hunters|Waimate|Hakataramea;Wainono:Makikihi|Glenavy|Oamaru;MacKenzie:Tekapo|Pukaki|Ben Ohau|Grampians|Ahuriri|Omarama|Benmore;Waitaki:Kirkliston|St Mary|Hawkdun|St Bathans;Kakanui:Duntroon|Dansey|Waianakarua;Lakes:Huxley|Wanaka|Richardson|Shotover|Remarkables;Central Otago:Lindis|Pisa|Dunstan|Maniototo|Old Man|Manorburn|Rock and Pillar;Lammerlaw:Macraes|Waipori|Tapanui|Lawrence;Otago Coast:Waikouaiti|Dunedin|Tokomairiro|Balclutha;Catlins:Waipahi|Tahakopa;Olivine:Cascade|Pyke;Fiord:Darran|Doubtful|Te Anau|Preservation;Mavora:Livingstone|Eyre|Upukerora;Waikaia:Nokomai|Umbrella;Gore:Gore;Southland Hills:Takitimu|Taringatura|Hokonui;Te Wae Wae:Waitutu|Tuatapere|Longwood;Makarewa:Southland Plains|Waituna;Rakiura:Foveaux|Anglem|Freshwater|Mt Allen|Solanders|Snares;Chathams:Chathams;Bounty:Bounty;Antipodes:Antipodes;Auckland Islands:Auckland Islands;Campbell:Campbell;Macquarie:Macquarie`;
+const ED = EDRAW.split(";").map(x => { const [r, d] = x.split(":"); return [r, d.split("|")]; });
+const REGIONS = ED.map(x => x[0]), ALLD = ED.flatMap(x => x[1]), DREG = {};
+ED.forEach(([r, ds]) => ds.forEach(d => { DREG[d] = r; }));
+const PLM = ["Subjective (no further details)", "Subjective: Targeted", "Subjective: Key Area", "Subjective: Haphazard", "Objective (no further details)", "Objective: Random", "Objective: Simple Random", "Objective: Two Stage Sampling", "Objective: Stratified Random", "Objective: Restricted", "Objective: Systematic"];
+const ACC = { "Open access": 1, "Permission required - taxon occurrences open access": 8, "Permission required": 2, "Permission required - plot location restricted": 9, "Private access": 3 };
+const HERB = ["[Not deposited]", "Allan Herbarium", "Auckland War Memorial Museum", "Christchurch Botanic Gardens", "Dame Ella Campbell Herbarium", "Dunedin Botanic Garden", "Eastwoodhill Arboretum Herbarium", "HD Gordon Herbarium", "Herbarium, Unitech", "Lincoln University Herbarium", "Museum of New Zealand Te Papa Tongarewa Herbarium", "National Forestry Herbarium", "National Forestry Mycological Herbarium", "New Zealand Fungal Herbarium", "University of Canterbury Herbarium", "University of Otago Herbarium", "University of Waikato Herbarium", "Warkworth Museum"];
+const ROLES = ["Access permission", "Metadata contact", "Point of contact", "Principal investigator", "Measurer", "Recorder", "Other contributor"];
+const METHODS = ["Recce Inventory", "Stem Diameter", "Sapling Count", "Seedling Count", "Percent cover by tier", "Grassland Recce", "Other"];
+const REFMAP = {
+  "Recce (Hurst & Allen 2007)": "Hurst, J and Allen R. 2007. The Recce method for describing New Zealand vegetation: Field Protocols. Landcare Research, Lincoln",
+  "Permanent plot (Hurst & Allen 2007)": "Hurst, J and Allen R. 2007. A permanent plot method for monitoring indigenous forests. Landcare Research, Lincoln",
+  "Grassland (Wiser & Rose 1997)": "Wiser, S and Rose, A. 1997. Two permanent plot methods for monitoring changes in grasslands: A field manual. Landcare Research, Lincoln.",
+  "Foliar Browse Index (DOC 2014)": "Department of Conservation. 2014. The Foliar Browse Index field manual. An update of a method for monitoring possum (Trichosurus vulpecula) damage to forest communities. Department of Conservation, Christchurch.",
+  "Tier 1 / LUCAS (DOC 2016)": "Department Of Conservation. 2016. Field protocols for DOC Tier 1 Inventory & Monitoring and LUCAS plots, Version 11. Department of Conservation, Wellington.",
+  "Other method": "Other method"
+};
+const REFS = Object.keys(REFMAP);
+
+/* ---------------- sheet definitions ----------------
+   Rule types: text | int | date | list | multi (values separated by ;) | email   */
+const T = (n, h, max, req) => ({ n, t: "text", max, req, h });
+const FIELDS = [
+  T("ProjectNameHigherLevel", "Higher-level place name, e.g. Kaimanawa", 60, 1),
+  T("ProjectNameLowerLevel", "Optional lower-level place name", 60),
+  T("ProjectNameSpecialFeature", "Optional, e.g. Exclosures", 60),
+  { n: "StartDate", t: "date", req: 1, h: "Date data collection began, yyyy-mm-dd" },
+  { n: "FinishDate", t: "date", req: 1, h: "Date data collection ended, yyyy-mm-dd" },
+  T("Purpose", "Aim of the project (max 200 characters)", 200, 1),
+  { n: "VegetationTypes", t: "multi", opts: VEG, req: 1, h: "Pull-down: tick one or more" },
+  T("OtherVegetation", "Required if Other is listed above", 100),
+  T("VegetationDescription", "Optional", 200),
+  T("LocationDescription", "Where the dataset was collected", 500, 1),
+  { n: "EcologicalRegions", t: "multi", opts: REGIONS, req: 1, h: "Pull-down, north to south: tick one or more" },
+  { n: "EcologicalDistricts", t: "multi", opts: ALLD, req: 1, label: d => DREG[d], h: "Pull-down, north to south: shows the districts of the regions ticked above",
+    menuOpts: () => { const r = tokens(fv("EcologicalRegions")).map(x => x.toLowerCase()); return r.length ? ALLD.filter(d => r.includes(DREG[d].toLowerCase())) : ALLD; } },
+  { n: "DOCConservancies", t: "multi", opts: OPS, req: 1, h: "DOC Operations Regions (current structure), north to south: tick one or more" },
+  { n: "MapSeries", t: "list", opts: ["Topo50", "NZMS 260", "NZMS 1", "Other"], h: "Optional" },
+  T("MapSheets", "Optional, separate with ;", 200),
+  T("OtherGeoName", "Other geo-regional names (optional)", 100),
+  T("References", "Reports/references; separate several with |", 3000),
+  T("FieldGuides", "Botanical field guides used; separate several with |", 3000),
+  { n: "VoucherSpecimens", t: "list", opts: YN, h: "Voucher specimens collected?" },
+  { n: "VouchersDepositedIn", t: "list", opts: HERB, h: "Optional" },
+  { n: "PlotLocationMethod", t: "list", opts: PLM, req: 1 },
+  { n: "PermanentPlots", t: "list", opts: YN, req: 1, h: "Permanently marked = relocatable (e.g. corner pegs)" },
+  ...["ExclosurePlots", "ExclosureControlPlots", "ClearfellPlots", "ClearfellControlPlots", "FertiliserPlots", "FertiliserControlPlots", "OtherTreatmentPlots", "OtherTreatmentControlPlots"]
+    .map(n => ({ n, t: "int", min: 0, max: 99999, h: "Number of plots (leave blank if none)" })),
+  T("LegalOwnerOrganisation", "Organisation that initiated the survey (legal owner)", 50, 1),
+  { n: "AccessLevel", t: "list", opts: Object.keys(ACC), req: 1, dflt: "Open access", h: "Level 1 (Open access) unless changed" },
+  T("PhysicalResources", "Physical materials to be supplied (optional)", 1000),
+  T("AdditionalNotes", "Optional", 6000),
+];
+const PEOPLE = [
+  { n: "MemberType", w: 150, t: "list", opts: ["Individual Person", "Position within Organisation"], req: 1 },
+  { n: "FirstName", w: 110, t: "text", max: 25 },
+  { n: "LastName", w: 110, t: "text", max: 25 },
+  { n: "OrganisationPosition", w: 160, t: "text", max: 50 },
+  { n: "Organisation", w: 160, t: "text", max: 50 },
+  { n: "Email", w: 200, t: "email", max: 50 },
+  { n: "Phone", w: 110, t: "text", max: 50 },
+  { n: "Roles", w: 360, t: "multi", opts: ROLES, req: 1 },
+];
+const METHODCOLS = [
+  { n: "Method", w: 150, t: "list", opts: METHODS, req: 1 },
+  { n: "OtherMethodDescription", w: 200, t: "text", max: 100 },
+  { n: "BoundedRecce", w: 90, t: "list", opts: YN },
+  { n: "MethodModified", w: 100, t: "list", opts: YN },
+  { n: "ModifiedRationale", w: 220, t: "text", max: 200 },
+  { n: "MethodReference", w: 230, t: "list", opts: REFS, req: 1 },
+  { n: "OtherMethodReference", w: 220, t: "text", max: 200 },
+  { n: "PlotSize", w: 130, t: "text", max: 200, req: 1 },
+  { n: "NumberOfLines", w: 100, t: "int", min: 0, max: 9999, req: 1 },
+  { n: "NumberOfPlots", w: 100, t: "int", min: 1, max: 99999, req: 1 },
+  { n: "PreviouslyMeasured", w: 120, t: "list", opts: YN },
+  { n: "PreviousMeasureNamesDates", w: 260, t: "text", max: 400 },
+  { n: "RemeasureType", w: 130, t: "list", opts: ["Full remeasure", "Partial remeasure"] },
+];
+
+
+/* ---------------- build the three sheets ---------------- */
+const sheets = {};
+function makeSheet(key, cols, fixed) {
+  const wrap = document.createElement("div"); wrap.className = "table-container";
+  const head = fixed ? ["Field", "Value", "Notes"] : cols.map(c => c.n);
+  wrap.innerHTML = `<table><thead><tr>${head.map((h, i) => `<th style="min-width:${fixed ? [200, 460, 260][i] : cols[i].w}px">${h}</th>`).join("")}</tr></thead><tbody></tbody></table>`;
+  document.body.appendChild(wrap);
+  const s = sheets[key] = { key, cols, fixed, wrap, tb: wrap.querySelector("tbody") };
+  return s;
+}
+const SP = makeSheet("project", FIELDS, true), SE = makeSheet("people", PEOPLE, false), SM = makeSheet("methods", METHODCOLS, false);
+const inputsOf = tr => [...tr.querySelectorAll("input")];
+const attrs = r => `${r.max ? `maxlength="${r.max}"` : ""} ${r.t === "int" ? 'inputmode="numeric"' : ""}`;
+
+FIELDS.forEach((r, i) => {
+  const tr = document.createElement("tr");
+  tr.innerHTML = `<td class="lbl${r.req ? " req" : ""}">${r.n}${r.req ? " *" : ""}</td><td><input data-s="project" data-r="${i}" data-i="0" autocomplete="off" ${attrs(r)}></td><td class="note">${(r.h || "").replace(/</g, "&lt;")}</td>`;
+  SP.tb.appendChild(tr);
+});
+function addRow(s, vals = []) {
+  const tr = document.createElement("tr");
+  tr.innerHTML = s.cols.map((c, i) => `<td><input data-s="${s.key}" data-i="${i}" autocomplete="off" ${attrs(c)}></td>`).join("");
+  inputsOf(tr).forEach((el, i) => { el.value = vals[i] || ""; if (vals.length) validate(el); });
+  s.tb.appendChild(tr);
+  return tr;
+}
+addRow(SE); addRow(SM);
+
+/* ---------------- validation ---------------- */
+const ruleOf = el => { const s = sheets[el.dataset.s]; return s.fixed ? FIELDS[+el.dataset.r] : s.cols[+el.dataset.i]; };
+const validDate = v => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v); if (!m) return false;
+  const d = new Date(+m[1], +m[2] - 1, +m[3]);
+  return d.getFullYear() === +m[1] && d.getMonth() === +m[2] - 1 && d.getDate() === +m[3];
+};
+const tokens = v => v.split(";").map(x => x.trim()).filter(Boolean);
+const canon = (opts, v) => opts.find(o => o.toLowerCase() === v.toLowerCase());
+function problem(r, v) {
+  v = v.trim(); if (!v) return "";
+  switch (r.t) {
+    case "text":  return v.length <= r.max ? "" : `Maximum ${r.max} characters`;
+    case "email": return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) && v.length <= r.max ? "" : "Enter a valid email address";
+    case "int":   return /^\d+$/.test(v) && +v >= r.min && +v <= r.max ? "" : `Whole number ${r.min} to ${r.max}`;
+    case "date":  return validDate(v) ? "" : "Date format is yyyy-mm-dd, e.g. 2026-11-09";
+    case "list":  return canon(r.opts, v) ? "" : "Choose: " + r.opts.join(", ");
+    case "multi": { const b = tokens(v).find(t => !canon(r.opts, t)); return b ? `"${b}" is not allowed. Separate values with ;` : ""; }
+  }
+}
+function validate(el) {
+  const msg = problem(ruleOf(el), el.value);
+  el.classList.toggle("bad", !!msg); el.title = msg; return !msg;
+}
+let warnTimer;
+function warn(msg) {
+  statusEl.textContent = msg; statusEl.style.color = "#ffb347"; clearTimeout(warnTimer);
+  warnTimer = setTimeout(() => { statusEl.style.color = ""; if (statusEl.textContent === msg) statusEl.textContent = ""; }, 3000);
+}
+const hasData = tr => inputsOf(tr).some(el => el.value.trim());
+const fval = i => inputsOf(SP.tb.children[i])[0].value.trim();
+const fv = n => fval(FIELDS.findIndex(r => r.n === n));
+const gridRows = s => [...s.tb.children].filter(hasData).map(tr => inputsOf(tr).map(el => el.value.trim()));
+
+/* ---------------- pull-down menus: "list" = pick one, "multi" = tick several ---------------- */
+const menu = document.createElement("div"); menu.id = "menu"; document.body.appendChild(menu);
+let menuEl = null, menuItems = [], menuIdx = -1, choosing = false;
+const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const optsOf = r => r.menuOpts ? r.menuOpts() : r.opts;
+const isMenu = r => r.t === "list" || r.t === "multi";
+const picked = el => (ruleOf(el).t === "multi" ? tokens(el.value) : [el.value.trim()]).map(x => x.toLowerCase());
+function hilite() {
+  [...menu.children].forEach((d, k) => d.classList.toggle("sel", k === menuIdx));
+  if (menu.children[menuIdx]) menu.children[menuIdx].scrollIntoView({ block: "nearest" });
+}
+function closeMenu() { menu.style.display = "none"; menuEl = null; }
+function openMenu(el, filter = "") {
+  const r = ruleOf(el), multi = r.t === "multi", f = filter.trim().toLowerCase(), sel = picked(el);
+  menuItems = optsOf(r).filter(o => !f || o.toLowerCase().includes(f));
+  if (!menuItems.length) return closeMenu();
+  menuEl = el;
+  menu.innerHTML = menuItems.map((o, k) => {
+    const on = sel.includes(o.toLowerCase());
+    return `<div data-k="${k}"${on ? ' class="cur"' : ""}>${multi ? (on ? "&#9745; " : "&#9744; ") : ""}${esc(o)}${r.label ? `<span class="sub"> &middot; ${esc(r.label(o))}</span>` : ""}</div>`;
+  }).join("");
+  menuIdx = f ? 0 : Math.max(0, menuItems.findIndex(o => sel.includes(o.toLowerCase())));
+  const b = el.getBoundingClientRect(), w = Math.max(b.width, 260);
+  const below = innerHeight - b.bottom - 6, above = b.top - 42, useBelow = below >= 160 || below >= above;
+  menu.style.maxHeight = Math.max(80, Math.min(320, useBelow ? below : above)) + "px";
+  menu.style.width = w + "px";
+  menu.style.left = Math.max(0, Math.min(b.left, innerWidth - w - 4)) + "px";
+  menu.style.display = "block";
+  menu.style.top = (useBelow ? b.bottom : b.top - menu.offsetHeight) + "px";
+  hilite();
+}
+function chooseItem(k) {
+  const el = menuEl, o = menuItems[k]; if (!el || !o) return;
+  const r = ruleOf(el);
+  if (r.t === "multi") {
+    const v = tokens(el.value).map(x => canon(r.opts, x)).filter(Boolean), j = v.indexOf(o);
+    if (j >= 0) v.splice(j, 1); else v.push(o);
+    v.sort((a, b) => r.opts.indexOf(a) - r.opts.indexOf(b));
+    el.value = v.join("; ");
+    choosing = true; el.dispatchEvent(new Event("input", { bubbles: true })); choosing = false;
+    validate(el); openMenu(el); menuIdx = Math.max(0, menuItems.indexOf(o)); hilite();
+  } else {
+    el.value = o; closeMenu();
+    choosing = true; el.dispatchEvent(new Event("input", { bubbles: true })); choosing = false;
+    validate(el); el.focus(); el.select();
+  }
+}
+menu.addEventListener("mousedown", e => { e.preventDefault(); const d = e.target.closest("[data-k]"); if (d) chooseItem(+d.dataset.k); });
+document.addEventListener("mousedown", e => { const el = e.target; if (el.tagName === "INPUT" && el.dataset.s && isMenu(ruleOf(el))) openMenu(el); });
+document.addEventListener("keydown", e => {          // capture phase: runs before the grid's own key handling
+  const t = e.target; if (!t.dataset || !t.dataset.s || !isMenu(ruleOf(t))) return;
+  if (menuEl === t) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); menuIdx = (menuIdx + (e.key === "ArrowDown" ? 1 : -1) + menuItems.length) % menuItems.length; return hilite(); }
+    if (e.key === "Enter" && !e.ctrlKey && menuIdx >= 0) { e.preventDefault(); e.stopPropagation(); return chooseItem(menuIdx); }
+    if (e.key === "Escape") { e.preventDefault(); return closeMenu(); }
+    if (e.key === "Tab") return closeMenu();
+  } else if (e.key === "F4" || (e.altKey && e.key === "ArrowDown")) { e.preventDefault(); e.stopPropagation(); openMenu(t); }
+}, true);
+Object.values(sheets).forEach(x => x.wrap.addEventListener("scroll", closeMenu));
+window.addEventListener("resize", closeMenu);
+
+/* ---------------- typing, navigation ---------------- */
+document.addEventListener("input", e => {
+  const el = e.target; if (!el.dataset.s) return;
+  const r = ruleOf(el), raw = el.value; let clean = raw;
+  if (r.t === "int") clean = raw.replace(/\D/g, "");
+  else if (r.t === "date") clean = raw.replace(/[^0-9-]/g, "");
+  if (clean !== raw) { el.value = clean; warn(r.t === "int" ? "Digits only" : "Date is yyyy-mm-dd, e.g. 2026-11-09"); }
+  if (!(r.t === "multi" && menuEl === el)) validate(el);
+  if (isMenu(r) && !choosing) openMenu(el, r.t === "multi" ? raw.split(";").pop() : clean);
+  const s = sheets[el.dataset.s];
+  if (s.fixed) updatePreview();
+  else { const tr = el.closest("tr"); if (tr === s.tb.lastElementChild && hasData(tr)) addRow(s); }
+});
+document.addEventListener("focusout", e => {          // tidy "yes" -> "Yes", "forest;scrub" -> "Forest; Scrub"
+  const el = e.target; if (!el.dataset || !el.dataset.s) return;
+  const r = ruleOf(el), v = el.value.trim();
+  if (menuEl === el) closeMenu();
+  if (r.t === "list" && canon(r.opts, v)) el.value = canon(r.opts, v);
+  if (r.t === "multi" && !problem(r, v)) el.value = tokens(v).map(t => canon(r.opts, t)).join("; ");
+  validate(el);
+});
+let cur = SP, lastEl = null;
+document.addEventListener("focusin", e => { if (e.target.dataset && e.target.dataset.s) lastEl = e.target; });
+
+function moveGrid(s, r, c) {
+  const row = s.tb.children[r]; if (!row) return;
+  const t = inputsOf(row)[c]; if (!t) return;
+  t.focus(); t.select && t.select(); t.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const hideTop = s.wrap.getBoundingClientRect().top + s.wrap.querySelector("thead").offsetHeight - t.getBoundingClientRect().top;
+  if (hideTop > 0) s.wrap.scrollTop -= hideTop;
+}
+function delRow(s, tr) {
+  if (s.fixed) return warn("Project fields can't be deleted");
+  if (!tr || !tr.isConnected || tr === s.tb.lastElementChild) return warn("Can't delete the blank end row");
+  const i = [...s.tb.children].indexOf(tr); tr.remove();
+  moveGrid(s, Math.min(i, s.tb.children.length - 1), 0); statusEl.textContent = "Row deleted";
+}
+function insRow(s, tr) {
+  if (s.fixed) return warn("Project is a fixed list of fields");
+  if (!tr || !tr.isConnected) tr = s.tb.lastElementChild;
+  tr.after(addRow(s)); moveGrid(s, [...s.tb.children].indexOf(tr) + 1, 0);
+}
+document.addEventListener("keydown", e => {
+  const t = e.target; if (!t.dataset || !t.dataset.s) return;
+  const s = sheets[t.dataset.s], row = t.closest("tr"), r = [...s.tb.children].indexOf(row), i = s.fixed ? 0 : +t.dataset.i;
+  if (e.ctrlKey && e.key === "Delete") { e.preventDefault(); return delRow(s, row); }
+  if (e.ctrlKey && e.key === "Enter") { e.preventDefault(); return insRow(s, row); }
+  if (e.ctrlKey && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !s.fixed) {
+    e.preventDefault(); return moveGrid(s, r, e.key === "ArrowLeft" ? 0 : s.cols.length - 1);
+  }
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    if (s.fixed) return;
+    if (["text", "multi", "email"].includes(ruleOf(t).t) && !e.shiftKey) {
+      const len = t.value.length, a = t.selectionStart, b = t.selectionEnd;
+      if (!(a === 0 && b === len) && !(a === b && (e.key === "ArrowLeft" ? a === 0 : a === len))) return;
+    }
+  }
+  const moves = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0], Enter: [1, 0] };
+  const m = moves[e.key]; if (!m) return;
+  e.preventDefault(); moveGrid(s, r + m[0], i + m[1]);
+});
+
+/* ---------------- tabs, project-name preview ---------------- */
+function show(key) {
+  cur = sheets[key];
+  Object.values(sheets).forEach(s => { s.wrap.style.display = s === cur ? "block" : "none"; $("tab-" + s.key).classList.toggle("on", s === cur); });
+}
+["project", "people", "methods"].forEach(k => $("tab-" + k).onclick = () => show(k));
+function projectNames() {
+  const hi = fv("ProjectNameHigherLevel"), lo = fv("ProjectNameLowerLevel"), sp = fv("ProjectNameSpecialFeature"), sd = fv("StartDate"), fd = fv("FinishDate");
+  const name = hi + (lo ? "-" + lo : "") + (sp ? " " + sp : "");
+  const y1 = sd.slice(0, 4), y2 = fd.slice(0, 4);
+  const years = y1 && y2 && y1 !== y2 ? y1 + "-" + y2 : (y1 || y2);
+  return { name, full: (name + " " + (years || "")).trim() };
+}
+function updatePreview() { $("preview").textContent = "Project: " + projectNames().full; }
+
+/* ---------------- required-field and cross checks ---------------- */
+function firstProblem() {
+  const P = (el, msg, s) => ({ el, msg, s });
+  for (let i = 0; i < FIELDS.length; i++) {
+    const el = inputsOf(SP.tb.children[i])[0], r = FIELDS[i];
+    if (r.req && !el.value.trim()) { el.classList.add("bad"); return P(el, `${r.n} is required`, SP); }
+    if (!validate(el)) return P(el, `${r.n}: ${el.title}`, SP);
+  }
+  if (fv("FinishDate") < fv("StartDate")) return P(inputsOf(SP.tb.children[4])[0], "FinishDate is before StartDate", SP);
+  if (tokens(fv("VegetationTypes")).includes("Other") && !fv("OtherVegetation")) return P(inputsOf(SP.tb.children[7])[0], "OtherVegetation is required when Other is listed", SP);
+  const selR = tokens(fv("EcologicalRegions")).map(x => x.toLowerCase()), badD = tokens(fv("EcologicalDistricts")).find(d => !selR.includes((DREG[d] || "").toLowerCase()));
+  if (badD) return P(inputsOf(SP.tb.children[FIELDS.findIndex(r => r.n === "EcologicalDistricts")])[0], `District "${badD}" is not in a selected ecological region`, SP);
+  for (const s of [SE, SM]) for (const tr of s.tb.children) {
+    if (!hasData(tr)) continue;
+    const els = inputsOf(tr);
+    for (let i = 0; i < els.length; i++) {
+      if (s.cols[i].req && !els[i].value.trim()) { els[i].classList.add("bad"); return P(els[i], `${s.cols[i].n} is required`, s); }
+      if (!validate(els[i])) return P(els[i], `${s.cols[i].n}: ${els[i].title}`, s);
+    }
+    if (s === SM && els[0].value === "Other" && !els[1].value.trim()) return P(els[1], "OtherMethodDescription is required when Method is Other", s);
+    if (s === SM && els[5].value === "Other method" && !els[6].value.trim()) return P(els[6], "OtherMethodReference is required when the reference is Other method", s);
+  }
+  const people = gridRows(SE), methods = gridRows(SM), has = r => people.some(p => tokens(p[7]).includes(r));
+  if (!methods.length) return P(null, "Add at least one method", SM);
+  for (const r of ["Metadata contact", "Point of contact", "Principal investigator"]) if (!has(r)) return P(null, `Add a team member with the role "${r}"`, SE);
+  const lvl = ACC[fv("AccessLevel")];
+  if ((lvl === 2 || lvl === 3) && !has("Access permission")) return P(null, 'Add a team member with the role "Access permission" (needed for this access level)', SE);
+  for (const p of people) {
+    if (p[0] === "Individual Person" && !p[2]) return P(null, "Individual people need a LastName", SE);
+    if (p[0] !== "Individual Person" && !p[3]) return P(null, "Positions need an OrganisationPosition", SE);
+    if (!p[5] && tokens(p[7]).some(r => ["Access permission", "Metadata contact", "Point of contact"].includes(r))) return P(null, "Access permission, Metadata contact and Point of contact members need an Email", SE);
+  }
+  return null;
+}
+
+/* ---------------- CSV ---------------- */
+function parseCSV(text) {
+  const rows = []; let row = [], f = "", q = false; text = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c !== '"') f += c; else if (text[i + 1] === '"') { f += '"'; i++; } else q = false; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(f); f = ""; rows.push(row); row = []; }
+    else f += c;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim()));
+}
+const QT = String.fromCharCode(34);
+const cf = v => { v = String(v); return /[,\n\r\x22]/.test(v) ? QT + v.split(QT).join(QT + QT) + QT : v; };
+const q = v => QT + String(v).split(QT).join(QT + QT) + QT;
+const line = a => a.map(cf).join(",") + "\r\n";
+const FULLREF = Object.fromEntries(Object.entries(REFMAP).map(([k, v]) => [v, k]));
+
+function buildFiles() {
+  const { name, full } = projectNames(), lvl = ACC[fv("AccessLevel")];
+  let meta = line(["Field", "Value"]);
+  FIELDS.forEach((r, i) => { meta += line([r.n, fval(i)]); });
+  meta += line(["AccessLevelCode", lvl]) + line(["FinalProjectName", full]);
+  const people = line(PEOPLE.map(c => c.n)) + gridRows(SE).map(line).join("");
+  const mcols = METHODCOLS.map(c => c.n);
+  const methods = line(mcols) + gridRows(SM).map(r => line(r.map((v, i) => i === 5 ? (REFMAP[v] || v) : v))).join("");
+  const project = "\uFEFF" + ["ProjectID", "ProjectName", "ProjectStartDate", "Project", "ProjectStopDate", "ProjectDescription"].map(q).join(",") + "\r\n"
+    + ["", q(name), q(fv("StartDate")), q(full), q(fv("FinishDate")), q(fv("Purpose"))].join(",") + "\r\n";
+  return { "Project.csv": project, "Metadata.csv": meta, "People.csv": people, "Methods.csv": methods };
+}
+
+async function exportAll() {
+  const p = firstProblem();
+  if (p) { show(p.s.key); if (p.el) { p.el.focus(); p.el.select && p.el.select(); } statusEl.textContent = p.msg; statusEl.style.color = "#ffb347"; return; }
+  statusEl.style.color = "";
+  const files = buildFiles();
+  if (window.showDirectoryPicker) {
+    try {
+      const dir = await showDirectoryPicker({ mode: "readwrite" });
+      for (const [n, t] of Object.entries(files)) { const w = await (await dir.getFileHandle(n, { create: true })).createWritable(); await w.write(t); await w.close(); }
+      statusEl.textContent = `Exported ${Object.keys(files).length} CSV files`; return;
+    } catch (err) { if (err.name === "AbortError") { statusEl.textContent = "Export cancelled"; return; } console.error(err); }
+  }
+  for (const [n, t] of Object.entries(files)) {                       // fallback: one download per file
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([t], { type: "text/csv" })), download: n });
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    await new Promise(r => setTimeout(r, 400));
+  }
+  statusEl.textContent = `Exported ${Object.keys(files).length} CSV files (check your downloads)`;
+}
+
+/* ---------------- open CSVs / drafts ---------------- */
+function setGrid(s, all) {                                              // match columns by header name
+  const head = (all[0] || []).map(x => x.trim().toLowerCase());
+  const idx = s.cols.map(c => head.indexOf(c.n.toLowerCase()));
+  s.tb.innerHTML = "";
+  for (const r of all.slice(1)) addRow(s, idx.map((k, i) => { const v = k < 0 ? "" : (r[k] || "").trim(); return s === SM && i === 5 ? (FULLREF[v] || v) : v; }));
+  addRow(s);
+}
+function setProject(all) {
+  const map = {}; all.slice(1).forEach(r => { map[(r[0] || "").trim()] = (r[1] || "").trim(); });
+  FIELDS.forEach((r, i) => { const el = inputsOf(SP.tb.children[i])[0]; el.value = map[r.n] || r.dflt || ""; validate(el); });
+  updatePreview();
+}
+async function openFiles(list) {
+  let n = 0;
+  for (const f of list) {
+    const nm = f.name.toLowerCase(), all = parseCSV(await f.text());
+    if (nm.includes("metadata")) { setProject(all); n++; }
+    else if (nm.includes("people")) { setGrid(SE, all); n++; }
+    else if (nm.includes("methods")) { setGrid(SM, all); n++; }
+  }
+  statusEl.textContent = n ? `Opened ${n} file(s)` : "No Metadata/People/Methods CSV recognised (Project.csv is export-only)";
+}
+const getData = () => ({ p: FIELDS.map((r, i) => fval(i)), e: gridRows(SE), m: gridRows(SM) });
+function setData(d) {
+  FIELDS.forEach((r, i) => { const el = inputsOf(SP.tb.children[i])[0]; el.value = d.p[i] || r.dflt || ""; validate(el); });
+  SE.tb.innerHTML = ""; d.e.forEach(r => addRow(SE, r)); addRow(SE);
+  SM.tb.innerHTML = ""; d.m.forEach(r => addRow(SM, r)); addRow(SM);
+  updatePreview();
+}
+function saveDraft(quiet) { try { localStorage.setItem("nvsMetaDraft", JSON.stringify(getData())); if (!quiet) statusEl.textContent = "Draft saved"; } catch (e) { if (!quiet) statusEl.textContent = "Draft save failed"; } }
+function loadDraft() {
+  try { const d = localStorage.getItem("nvsMetaDraft"); if (!d) return (statusEl.textContent = "No draft found"); setData(JSON.parse(d)); statusEl.textContent = "Draft restored"; }
+  catch (e) { statusEl.textContent = "Draft restore failed"; }
+}
+setInterval(() => saveDraft(true), 180000);
+
+/* ---------------- toolbar + start up ---------------- */
+$("btn-open").onclick = () => $("file-open").click();
+$("btn-save").onclick = exportAll;
+$("btn-save-draft").onclick = () => saveDraft(false);
+$("btn-load-draft").onclick = loadDraft;
+$("btn-del").onclick = () => lastEl && delRow(sheets[lastEl.dataset.s], lastEl.closest("tr"));
+$("btn-ins").onclick = () => lastEl && insRow(sheets[lastEl.dataset.s], lastEl.closest("tr"));
+$("file-open").addEventListener("change", async e => { if (e.target.files.length) await openFiles(e.target.files); e.target.value = ""; });
+FIELDS.forEach((r, i) => { if (r.dflt) inputsOf(SP.tb.children[i])[0].value = r.dflt; });
+show("project"); updatePreview();
+</script>
+</body>
+</html>

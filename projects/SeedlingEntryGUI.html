@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Seedling counts data entry</title>
+<style>
+/* =====================================================================
+   STYLES
+   ===================================================================== */
+
+/* ---------- Page & toolbar ---------- */
+body{margin:0;font-family:Arial,sans-serif}
+#toolbar{position:fixed;top:0;left:0;right:0;height:36px;background:#333;color:#fff;display:flex;align-items:center;gap:8px;padding:0 8px;z-index:100;font-size:13px}
+#toolbar button{padding:4px 10px;cursor:pointer}
+#status{margin-left:auto;opacity:.85}
+
+/* ---------- Table layout ---------- */
+.table-container{position:absolute;top:36px;bottom:0;left:0;right:0;overflow:auto}
+table{border-collapse:collapse}
+th,td{border:1px solid #bbb;white-space:nowrap;padding:0}
+th{position:sticky;top:0;background:#ececec;z-index:20;padding:2px;font-size:12px;white-space:normal}
+input{width:100%;box-sizing:border-box;border:none;padding:4px;font-size:14px}
+tr:nth-child(10n) td{border-bottom:2px solid #555}   /* heavier line every 10 rows */
+
+/* ---------- Frozen (sticky) first four columns ---------- */
+.s1,.s2,.s3,.s4{position:sticky;background:#fff;z-index:10;width:var(--w);min-width:var(--w);max-width:var(--w)}
+.s1{left:0;--w:70px}.s2{left:70px;--w:60px}.s3{left:130px;--w:70px}.s4{left:200px;--w:170px}   /* widths of first four columns */
+th.s1,th.s2,th.s3,th.s4{z-index:30;background:#ececec}
+
+/* ---------- Count columns ---------- */
+.cnt-col{width:70px;min-width:70px;max-width:70px}
+.cnt-input{text-align:center;font-weight:bold}
+.p-cell{height:28px;text-align:center;font-weight:bold;font-size:14px;cursor:pointer;outline:none}
+.p-cell:focus{outline:2px solid #06f;outline-offset:-2px}
+
+/* ---------- Cell states ---------- */
+.name-cell{background:#f5f5f5;padding-left:6px;overflow:hidden;text-overflow:ellipsis}
+.unknown{background:#ffd8d8;color:red;font-weight:bold}          /* species code not in the loaded list */
+input.bad{background:#ffd8d8;color:red;font-weight:bold}         /* invalid Transect / Subplot / count value */
+</style>
+</head>
+<body>
+
+ <div id="toolbar">
+  <button id="btn-site">Load Site csv</button>
+  <button id="btn-species">Load Specie Names csv</button>
+  <button id="btn-open">Open Data .csv</button>
+  <button id="btn-save">Save Data .csv</button>
+  <button id="btn-save-draft">Save temporary draft</button>
+  <button id="btn-load-draft">Refresh lost draft</button>
+  <button id="btn-del" title="Ctrl+Delete">Delete row</button>
+  <button id="btn-ins" title="Ctrl+Enter">Insert row below</button>
+  <span id="status">Load Site csv, then species names csv</span>
+</div>
+
+<!-- Hidden file pickers, triggered by the toolbar buttons -->
+<input type="file" id="file-site" accept=".csv,text/csv" hidden>
+<input type="file" id="file-species" accept=".csv,text/csv" hidden>
+<input type="file" id="file-open" accept=".csv,text/csv" hidden>
+<datalist id="species-list"></datalist>
+<datalist id="transect-list"></datalist>
+
+<div class="table-container"><table>
+  <thead><tr id="header-row">
+    <th class="s1">Transect</th><th class="s2">Subplot</th><th class="s3">Species Code</th><th class="s4">Species Name</th>
+    <th class="cnt-col" title="P (present) or blank">&lt;15</th>
+    <th class="cnt-col" title="P, or a number 1 to 99">15-45</th>
+    <th class="cnt-col" title="P, or a number 1 to 99">45-135</th>
+  </tr></thead>
+  <tbody id="tbody"></tbody>
+</table></div>
+
+<script>
+/* =====================================================================
+   1. SETUP: constants, shortcuts and shared state
+   ===================================================================== */
+
+const $ = id => document.getElementById(id);
+
+const COUNT_COLS = ["<15", "15-45", "45-135"];   // first is a P/blank toggle, the other two take P or 1-99
+
+const tbody = $("tbody"), statusEl = $("status");
+let siteTransects = null;                 // Set of Transect names from the Site .csv (null = not loaded, no check)
+const pad2 = n => String(n).padStart(2, "0");
+
+let speciesLookup = {};                   // species code -> species name
+let lastRow = null;                       // last row the user focused (used by the toolbar buttons)
+
+
+/* =====================================================================
+   2. CSV HELPERS
+   ===================================================================== */
+
+function parseCSV(text) {
+  const rows = []; let row = [], f = "", q = false;
+  text = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c !== '"') f += c;
+      else if (text[i + 1] === '"') { f += '"'; i++; }
+      else q = false;
+    }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(f); f = ""; rows.push(row); row = [];
+    }
+    else f += c;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim()));
+}
+
+const Q = String.fromCharCode(34);
+const csvField = v => { v = String(v); return /[,\n\r\x22]/.test(v) ? Q + v.split(Q).join(Q + Q) + Q : v; };
+
+
+/* =====================================================================
+   3. SPECIES LIST: loading codes and filling in names
+   ===================================================================== */
+
+function rebuildDatalist() {
+  $("species-list").replaceChildren(...Object.entries(speciesLookup).sort(([a], [b]) => a.localeCompare(b))
+    .map(([code, name]) => Object.assign(document.createElement("option"), { value: code, textContent: name })));
+}
+
+// Uses columns "nvscode" and "speciesname" if present, else column 1 = code, column 2 = name.
+function applySpecies(text) {
+  const rows = parseCSV(text), head = (rows[0] || []).map(x => x.trim().toLowerCase());
+  let ci = head.indexOf("nvscode"), ni = head.indexOf("speciesname"), start = 1;
+  if (ci < 0) [ci, ni, start] = [0, 1, 0];
+  speciesLookup = {};
+  for (const r of rows.slice(start)) {
+    const code = (r[ci] || "").trim().toUpperCase();
+    if (code) speciesLookup[code] = (r[ni] || "").trim();
+  }
+  rebuildDatalist();
+  for (const tr of tbody.children) applyName(tr);
+  statusEl.textContent = Object.keys(speciesLookup).length + " species codes loaded";
+}
+
+// Fill in the Species Name cell from the code (red "Unknown Code" if not in the list)
+function applyName(tr) {
+  const inp = tr.querySelector(".code-input"), td = tr.querySelector(".name-cell");
+  const code = inp.value = inp.value.trim().toUpperCase();
+  inp.dataset.code = code;
+  const known = code in speciesLookup;
+  td.textContent = !code ? "" : known ? speciesLookup[code] : "Unknown Code";
+  td.classList.toggle("unknown", !!code && !known);
+}
+
+// If exactly one species matches the typed text (in code or name), accept it
+function autocompleteCode(inp) {
+  const t = inp.value.trim().toUpperCase();
+  if (!t || t in speciesLookup) return;
+  const hits = Object.keys(speciesLookup).filter(c => c.includes(t) || speciesLookup[c].toUpperCase().includes(t));
+  if (hits.length === 1) { inp.value = hits[0]; commitCode(inp.closest("tr")); }
+}
+
+
+/* =====================================================================
+   4. VALIDATION: Transect, Subplot and count rules
+   ===================================================================== */
+
+// Transect: must start with a letter or digit; after that letters, digits, _, - ( ) and spaces are allowed.
+const TRANSECT_RE = /^[A-Za-z0-9][A-Za-z0-9 _()-]*$/;
+
+// Subplot: whole number 1-24 (no leading zeros)
+const SUBPLOT_RE = /^([1-9]|1\d|2[0-4])$/;
+
+// 15-45 and 45-135: P, or a whole number 1-99 (no leading zeros)
+const COUNT_RE = /^(P|[1-9]\d?)$/;
+
+// Check one input, turn it red if invalid, and set a hover tooltip.
+// Empty cells count as OK here (missing Transect/Subplot are only flagged when saving).
+function validateCell(el) {
+  const v = el.value.trim();
+  const isPlot = el.classList.contains("plot-input"), isSub = el.classList.contains("sub-input");
+  const re = isPlot ? TRANSECT_RE : isSub ? SUBPLOT_RE : COUNT_RE;
+  const ok = v === "" || re.test(v);
+  const unknown = ok && isPlot && v !== "" && siteTransects && !siteTransects.has(v);
+  el.classList.toggle("bad", !ok || !!unknown);
+  el.title = !ok ? (isPlot ? "Transect names must start with a letter or number"
+    : isSub ? "Subplot must be a whole number from 1 to 24"
+    : "Enter P, or a number from 1 to 99")
+    : unknown ? "Transect is not in the Site data file (warning only - you can still save)" : "";
+  return ok;                      // an unknown Transect is a red warning only: it never blocks saving
+}
+
+// Find the first invalid or missing Transect/Subplot, or invalid count, in rows that have a species code.
+function firstInvalid() {
+  for (const tr of tbody.children) {
+    if (!tr.querySelector(".code-input").value.trim()) continue;
+    for (const sel of [".plot-input", ".sub-input"]) {
+      const el = tr.querySelector(sel);
+      if (!el.value.trim()) { el.classList.add("bad"); return el; }
+      if (!validateCell(el)) return el;
+    }
+    for (const el of tr.querySelectorAll(".cnt-input")) if (!validateCell(el)) return el;
+  }
+  return null;
+}
+
+
+/* ---------- Site list: Transect names must exist in the Site data .csv ---------- */
+function applySite(text) {
+  const rows = parseCSV(text), head = (rows[0] || []).map(x => x.trim().toLowerCase());
+  let ci = head.indexOf("transect"), start = 1;
+  if (ci < 0) [ci, start] = [0, 0];
+  siteTransects = new Set();
+  for (const r of rows.slice(start)) { const t = (r[ci] || "").trim(); if (t) siteTransects.add(t); }
+  $("transect-list").replaceChildren(...[...siteTransects].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+    .map(t => Object.assign(document.createElement("option"), { value: t })));
+  let off = 0;
+  for (const el of tbody.querySelectorAll(".plot-input")) if (!validateCell(el)) off++;
+  statusEl.textContent = `${siteTransects.size} Site transects loaded` + (off ? ` - ${off} row(s) not in Site list (red)` : "");
+}
+
+// Note for the status bar after saving: rows whose Transect is not in the Site list (warning only)
+function unkNote() {
+  let n = 0;
+  for (const tr of tbody.children) if (tr.querySelector(".code-input").value.trim() && tr.querySelector(".plot-input").classList.contains("bad")) n++;
+  return n ? ` - note: ${n} row(s) have a Transect not in the Site list` : "";
+}
+
+// Show a warning in the status bar (orange) for 3 seconds
+let warnTimer;
+function warn(msg) {
+  statusEl.textContent = msg;
+  statusEl.style.color = "#ffb347";
+  clearTimeout(warnTimer);
+  warnTimer = setTimeout(() => {
+    statusEl.style.color = "";
+    if (statusEl.textContent === msg) statusEl.textContent = "";
+  }, 3000);
+}
+
+// While typing: strip disallowed characters (with a warning), then re-validate
+tbody.addEventListener("input", e => {
+  const el = e.target;
+  if (el.classList.contains("plot-input")) {
+    const raw = el.value;
+    const clean = raw.replace(/[^A-Za-z0-9 _()-]/g, "").replace(/^[^A-Za-z0-9]+/, "");
+    if (clean !== raw) {
+      warn(/^[A-Za-z0-9]/.test(raw) ? "Letters, numbers, space, _ - ( ) only" : "Letters and numbers only");
+      el.value = clean;
+    }
+  }
+  else if (el.classList.contains("sub-input")) {
+    const raw = el.value, clean = raw.replace(/\D/g, "").slice(0, 2);
+    if (clean !== raw) { warn("Subplot is a number from 1 to 24"); el.value = clean; }
+    validateCell(el);
+    // The number can't get any longer (2 digits, or a first digit of 3-9): jump to the next cell
+    if (clean && (clean.length === 2 || +clean > 2) && e.inputType) {
+      const row = el.closest("tr");
+      moveGrid([...tbody.children].indexOf(row), cellsOf(row).indexOf(el) + 1);
+    }
+    return;
+  }
+  else if (el.classList.contains("cnt-input")) {
+    const raw = el.value.toUpperCase();
+    const clean = raw.startsWith("P") ? "P" : raw.replace(/\D/g, "").slice(0, 2);
+    if (clean !== el.value) { if (clean !== raw) warn("P, or a number 1 to 99"); el.value = clean; }
+    validateCell(el);
+    // P, or a second digit, was just typed: jump to the next cell
+    if ((clean === "P" || clean.length === 2) && e.inputType) {
+      const row = el.closest("tr");
+      moveGrid([...tbody.children].indexOf(row), cellsOf(row).indexOf(el) + 1);
+    }
+    return;
+  }
+  else return;
+  validateCell(el);
+});
+
+
+/* =====================================================================
+   5. GRID: building rows and moving between cells
+   ===================================================================== */
+
+// All keyboard-navigable cells in a row, left to right
+const cellsOf = row => [...row.querySelectorAll(".plot-input,.sub-input,.code-input,.p-cell,.cnt-input")];
+
+function moveGrid(r, c) {
+  const target = cellsOf(tbody.children[r] || document.body)[c];
+  if (!target) return;
+  target.focus(); target.select?.();
+  target.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+// The <15 cell shows a P when on
+function setP(td, on) { td.classList.toggle("on", on); td.textContent = on ? "P" : ""; }
+
+// Create a row (optionally pre-filled) and append it to the table
+function addRow(plot = "", sub = "", code = "", small = false, c2 = "", c3 = "") {
+  const tr = document.createElement("tr");
+  tr.innerHTML =
+      '<td class="s1"><input class="plot-input" list="transect-list"></td>'
+    + '<td class="s2"><input class="sub-input" maxlength="2" inputmode="numeric"></td>'
+    + '<td class="s3"><input class="code-input" list="species-list"></td>'
+    + '<td class="s4 name-cell"></td>'
+    + '<td class="cnt-col p-cell" tabindex="0"></td>'
+    + '<td class="cnt-col"><input class="cnt-input" maxlength="2"></td>'
+    + '<td class="cnt-col"><input class="cnt-input" maxlength="2"></td>';
+  tr.querySelector(".plot-input").value = plot;
+  tr.querySelector(".sub-input").value = sub;
+  tr.querySelector(".code-input").value = code;
+  setP(tr.querySelector(".p-cell"), small);
+  const cnts = tr.querySelectorAll(".cnt-input");
+  cnts[0].value = c2; cnts[1].value = c3;
+  tbody.appendChild(tr);
+  tr.querySelectorAll(".plot-input,.sub-input,.cnt-input").forEach(validateCell);   // flag bad values from opened files
+  if (code) applyName(tr);
+  return tr;
+}
+
+// Called when a species code is entered/changed:
+//  - fills the name, copies Transect/Subplot from the row above if blank,
+//  - and makes sure there is always a blank row at the end
+function commitCode(tr) {
+  applyName(tr);
+  const prev = tr.previousElementSibling, code = tr.querySelector(".code-input").value;
+  if (prev && code) for (const c of [".plot-input", ".sub-input"]) {
+    const el = tr.querySelector(c);
+    if (!el.value.trim()) el.value = prev.querySelector(c).value;
+    validateCell(el);
+  }
+  if (code && tr === tbody.lastElementChild) addRow();
+}
+
+
+/* =====================================================================
+   6. ROW ACTIONS: delete and insert
+   ===================================================================== */
+
+tbody.addEventListener("focusin", e => lastRow = e.target.closest("tr"));
+
+function deleteRow(tr) {
+  if (!tr || !tr.isConnected) return;
+  if (tr === tbody.lastElementChild) { statusEl.textContent = "Can't delete the blank end row"; return; }
+  const i = [...tbody.children].indexOf(tr);
+  tr.remove(); lastRow = null;
+  moveGrid(Math.min(i, tbody.children.length - 1), 2);
+  statusEl.textContent = "Row deleted";
+}
+
+function insertRowBelow(tr) {
+  if (!tr || !tr.isConnected) tr = tbody.lastElementChild;
+  const inp = tr.querySelector(".code-input"), wasLast = tr === tbody.lastElementChild;
+  if (inp.value.trim() && inp.value.trim().toUpperCase() !== inp.dataset.code) {
+    autocompleteCode(inp);
+    commitCode(tr);
+  }
+  if (!(wasLast && tr.nextElementSibling)) tr.after(addRow());
+  moveGrid([...tbody.children].indexOf(tr) + 1, 2);
+}
+
+
+/* =====================================================================
+   7. EVENT HANDLERS: clicks, code-cell commits and keyboard shortcuts
+   ===================================================================== */
+
+// Click the <15 cell to toggle P
+tbody.addEventListener("click", e => {
+  if (e.target.classList.contains("p-cell")) setP(e.target, !e.target.classList.contains("on"));
+});
+
+// Safety net: whenever the code cell is left, make sure its name is filled in
+tbody.addEventListener("focusout", e => {
+  const el = e.target;
+  if (el.classList.contains("code-input") && el.value.trim().toUpperCase() !== (el.dataset.code ?? "")) commitCode(el.closest("tr"));
+});
+
+tbody.addEventListener("change", e => e.target.classList.contains("code-input") && commitCode(e.target.closest("tr")));
+
+// Choosing an option from the popup list fires "input" without a typed character
+tbody.addEventListener("input", e => {
+  if (e.target.classList.contains("code-input") && (!e.inputType || e.inputType === "insertReplacementText")) commitCode(e.target.closest("tr"));
+});
+
+// Keyboard shortcuts:
+//   Arrow keys / Enter  move around the grid
+//   Ctrl+Left / Right   jump to species code / end of row
+//   <15 cell            Space toggles P, P/p sets P, Backspace/Delete clears
+//   Ctrl+Enter          insert row below
+//   Ctrl+Delete         delete row
+document.addEventListener("keydown", e => {
+  const t = e.target, row = t.closest?.("tr");
+  if (!row || row.parentElement !== tbody) return;
+  const isP = t.classList.contains("p-cell"), isCode = t.classList.contains("code-input");
+
+  if (e.ctrlKey && e.key === "Delete") { e.preventDefault(); return deleteRow(row); }
+  if (e.ctrlKey && e.key === "Enter")  { e.preventDefault(); return insertRowBelow(row); }
+
+  if (e.ctrlKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    e.preventDefault();
+    if (isCode && e.key === "ArrowRight") autocompleteCode(t);
+    const rowIdx = [...tbody.children].indexOf(row);
+    return moveGrid(rowIdx, e.key === "ArrowLeft" ? 2 : cellsOf(row).length - 1);
+  }
+
+  if (isP) {
+    if (e.key === " ") { e.preventDefault(); return setP(t, !t.classList.contains("on")); }
+    if (e.key === "p" || e.key === "P") {
+      e.preventDefault(); setP(t, true);
+      return moveGrid([...tbody.children].indexOf(row), cellsOf(row).indexOf(t) + 1);
+    }
+    if (e.key === "Backspace" || e.key === "Delete") { e.preventDefault(); return setP(t, false); }
+  }
+
+  const moves = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0], Enter: [1, 0] };
+  const m = moves[e.key];
+  if (!m) return;
+  if (isCode) { if (e.key === "Enter" && t.value.trim()) commitCode(row); if (e.key === "ArrowRight") autocompleteCode(t); }
+  e.preventDefault();
+  moveGrid([...tbody.children].indexOf(row) + m[0], cellsOf(row).indexOf(t) + m[1]);
+});
+
+
+/* =====================================================================
+   8. SAVE / OPEN
+   ===================================================================== */
+
+// Turn the table into CSV text. Rows without a species code are skipped.
+function exportData() {
+  const lines = [["Transect", "Subplot", "SpeciesCode", "SpeciesName", ...COUNT_COLS].map(csvField).join(",")];
+  for (const tr of tbody.children) {
+    const code = tr.querySelector(".code-input").value.trim();
+    if (!code) continue;
+    const name = tr.querySelector(".name-cell").textContent;
+    const cnts = [...tr.querySelectorAll(".cnt-input")].map(c => c.value.trim());
+    lines.push([tr.querySelector(".plot-input").value, tr.querySelector(".sub-input").value, code,
+      name === "Unknown Code" ? "" : name,
+      tr.querySelector(".p-cell").classList.contains("on") ? "P" : "", ...cnts].map(csvField).join(","));
+  }
+  return lines.join("\r\n") + "\r\n";
+}
+
+async function saveData() {
+  const bad = firstInvalid();
+  if (bad) {
+    bad.focus(); bad.select?.();
+    statusEl.textContent = "Fix the red cells (and give every row a Transect and Subplot) before saving";
+    return;
+  }
+
+  const text = exportData(), count = text.trim().split(/\r?\n/).length - 1, d = new Date();
+  const name = `seedlings_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}.csv`;
+
+  // Preferred: native Save dialog (Chrome / Edge)
+  if (window.showSaveFilePicker) {
+    try {
+      const w = await (await showSaveFilePicker({ suggestedName: name, types: [{ description: "CSV files", accept: { "text/csv": [".csv"] } }] })).createWritable();
+      await w.write(text); await w.close();
+      statusEl.textContent = `Saved ${count} rows` + unkNote();
+      return;
+    } catch (err) {
+      if (err.name === "AbortError") { statusEl.textContent = "Save cancelled"; return; }
+      console.error(err);
+    }
+  }
+
+  // Fallback: ask for a filename, then trigger a download
+  const fn = prompt("Save CSV as:", name);
+  if (!fn) { statusEl.textContent = "Save cancelled"; return; }
+  const a = Object.assign(document.createElement("a"), {
+    href: URL.createObjectURL(new Blob([text], { type: "text/csv" })),
+    download: fn.endsWith(".csv") ? fn : fn + ".csv"
+  });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  statusEl.textContent = `Saved ${count} rows` + unkNote();
+}
+
+// Replace the table contents with rows from CSV text (also used to restore drafts)
+function openFromText(text) {
+  const rows = parseCSV(text).slice(1);                       // skip header row
+  tbody.innerHTML = "";
+  for (const r of rows) {
+    const small = /^p$/i.test((r[4] || "").trim());
+    const tr = addRow((r[0] || "").trim(), (r[1] || "").trim(), (r[2] || "").trim().toUpperCase(), small,
+      (r[5] || "").trim().toUpperCase(), (r[6] || "").trim().toUpperCase());
+    // With no species list loaded, fall back to the name stored in the file
+    if (Object.keys(speciesLookup).length === 0 && r[3]) {
+      const td = tr.querySelector(".name-cell");
+      td.textContent = r[3]; td.classList.remove("unknown");
+    }
+  }
+  addRow();
+  statusEl.textContent = `Opened ${rows.length} rows`;
+}
+
+
+/* =====================================================================
+   9. DRAFTS: temporary backup in the browser (localStorage)
+   ===================================================================== */
+
+function saveDraft() {
+  try { localStorage.setItem("seedlingDraft", exportData()); statusEl.textContent = "Draft saved"; }
+  catch (e) { statusEl.textContent = "Draft save failed"; }
+}
+
+function loadDraft() {
+  try {
+    const draft = localStorage.getItem("seedlingDraft");
+    if (!draft) { statusEl.textContent = "No draft found"; return; }
+    openFromText(draft);
+    statusEl.textContent = "Draft restored";
+  } catch (e) { statusEl.textContent = "Draft restore failed"; }
+}
+
+// Silent autosave every 3 minutes
+setInterval(() => { try { localStorage.setItem("seedlingDraft", exportData()); } catch (e) {} }, 180000);
+
+
+/* =====================================================================
+   10. TOOLBAR
+   ===================================================================== */
+
+$("btn-site").onclick       = () => $("file-site").click();
+$("btn-species").onclick    = () => $("file-species").click();
+$("btn-open").onclick       = () => $("file-open").click();
+$("btn-save").onclick       = saveData;
+$("btn-save-draft").onclick = saveDraft;
+$("btn-load-draft").onclick = loadDraft;
+$("btn-del").onclick        = () => deleteRow(lastRow);
+$("btn-ins").onclick        = () => insertRowBelow(lastRow);
+
+for (const [id, fn] of [["file-site", applySite], ["file-species", applySpecies], ["file-open", openFromText]]) {
+  $(id).addEventListener("change", async e => {
+    const f = e.target.files[0];
+    if (f) fn(await f.text());
+    e.target.value = "";
+  });
+}
+
+
+/* =====================================================================
+   11. START UP
+   ===================================================================== */
+
+rebuildDatalist();
+addRow();   // start with one blank row
+</script>
+
+</body>
+</html>

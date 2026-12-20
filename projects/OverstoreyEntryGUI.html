@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Subplot data entry</title>
+<style>
+body{margin:0;font-family:Arial,sans-serif}
+#toolbar{position:fixed;top:0;left:0;right:0;height:36px;background:#333;color:#fff;display:flex;align-items:center;gap:8px;padding:0 8px;z-index:100;font-size:13px}
+#toolbar button{padding:4px 10px;cursor:pointer}
+#status{margin-left:auto;opacity:.85}
+.table-container{position:absolute;top:36px;bottom:0;left:0;right:0;overflow:auto}
+table{border-collapse:collapse}
+th,td{border:1px solid #bbb;white-space:nowrap;padding:0}
+th{position:sticky;top:0;background:#ececec;z-index:20;padding:2px;font-size:12px;white-space:normal}
+input{width:100%;box-sizing:border-box;border:none;padding:4px;font-size:14px}
+tr:nth-child(10n) td{border-bottom:2px solid #555}
+.s1,.s2,.s3,.s4{position:sticky;background:#fff;z-index:10;width:var(--w);min-width:var(--w);max-width:var(--w)}
+.s1{left:0;--w:70px}.s2{left:70px;--w:60px}.s3{left:130px;--w:80px}.s4{left:210px;--w:170px}
+th.s1,th.s2,th.s3,th.s4{z-index:30;background:#ececec}
+.num-col{width:75px;min-width:75px;max-width:75px}
+.state-col{width:90px;min-width:90px;max-width:90px}
+.num-input,.sub-input,.state-input{text-align:center;font-weight:bold}
+.notes-col{width:500px;min-width:500px}
+.name-cell{background:#f5f5f5;padding-left:6px;overflow:hidden;text-overflow:ellipsis}
+.unknown{background:#ffd8d8;color:red;font-weight:bold}
+input.bad{background:#ffd8d8;color:red;font-weight:bold}
+</style></head><body>
+<div id="toolbar">
+ <button id="btn-site">Load Site csv</button>
+ <button id="btn-species">Load Species Names csv</button>
+ <button id="btn-open">Open Data .csv</button>
+ <button id="btn-save">Save Data .csv</button>
+ <button id="btn-save-draft">Save temporary draft</button>
+ <button id="btn-load-draft">Refresh lost draft</button>
+ <button id="btn-del">Delete row</button>
+ <button id="btn-ins">Insert row below</button>
+ <span id="status">Load Site csv, then species names csv</span>
+</div>
+<input type="file" id="file-site" accept=".csv" hidden>
+<input type="file" id="file-species" accept=".csv" hidden>
+<input type="file" id="file-open" accept=".csv" hidden>
+<datalist id="species-list"></datalist><datalist id="site-list"></datalist>
+<div class="table-container"><table>
+<thead><tr>
+ <th class="s1">Transect</th><th class="s2">Subplot</th><th class="s3">Species Code</th><th class="s4">Species Name</th>
+ <th class="num-col">Sapling</th><th class="num-col">Pole (2.5-10)</th><th class="num-col">Tree (10-25)</th>
+ <th class="num-col">Tag</th><th class="num-col">Diameter</th>
+ <th class="state-col">State</th><th class="num-col">Decay</th><th class="num-col">Height</th><th class="num-col">Angle</th><th class="num-col">Association</th>
+ <th class="notes-col">Notes</th>
+</tr></thead><tbody id="tbody"></tbody></table></div>
+<script>
+const $ = id => document.getElementById(id);
+const tbody = $("tbody"), statusEl = $("status");
+const NOTES_MAX = 500, STATES = ["Alive", "Dead", "Not found"];
+const pad2 = n => String(n).padStart(2, "0");
+let speciesLookup = { DEAD: "Dead" }, siteTransects = null, lastRow = null;
+
+/* CSV helpers */
+function parseCSV(text) {
+ const rows = []; let row = [], f = "", q = false;
+ text = text.replace(/^\uFEFF/, "");
+ for (let i = 0; i < text.length; i++) {
+  const c = text[i];
+  if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+  else if (c === '"') q = true;
+  else if (c === ",") { row.push(f); f = ""; }
+  else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
+  else f += c;
+ }
+ row.push(f); rows.push(row);
+ return rows.filter(r => r.some(x => x.trim()));
+}
+const csvField = v => { v = String(v); return /[,\n\r"]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+
+/* Field definitions, in column order (the Species Name cell is added after "code").
+   filter: cleans typed text | ok: valid value test | adv: jump to next cell once valid | norm: tidy on leaving cell */
+const dec = (raw, n) => { const s = raw.replace(/[^0-9.]/g, ""), i = s.indexOf(".");
+ return i >= 0 ? s.slice(0, i).slice(0, n) + "." + s.slice(i + 1).replace(/\./g, "").slice(0, 1) : s.slice(0, n); };
+const intNorm = v => /^\d+$/.test(v) ? String(+v) : v;
+const TRANSECT_RE = /^[A-Za-z0-9][A-Za-z0-9 _()-]*$/;
+const D = [
+ { k: "plot", csv: "Transect", td: "s1", c: "plot-input", list: "site-list", ok: v => TRANSECT_RE.test(v), msg: "Transect names must start with a letter or number",
+   filter: r => r.replace(/[^A-Za-z0-9 _()-]/g, "").replace(/^[^A-Za-z0-9]+/, ""), warn: "Letters, numbers, space, _ - ( ) only" },
+ { k: "sub", csv: "Subplot", td: "s2", c: "sub-input", ok: v => /^[A-P]$/.test(v), msg: "Subplot must be a single capital letter A to P",
+   filter: r => r.replace(/[^A-P]/g, "").slice(0, 1), warn: "Subplot: capital letters A to P only", adv: 1 },
+ { k: "code", csv: "SpeciesCode", td: "s3", c: "code-input", list: "species-list" },
+ ...[["sap", "Sapling"], ["pol", "Pole (2.5-10)"], ["tree", "Tree (10-25)"]].map(([k, csv]) => ({ k, csv, td: "num-col", c: "num-input", mode: "numeric",
+   ok: v => /^\d{1,2}$/.test(v) && +v >= 1, msg: "Count must be a whole number from 1 to 99", filter: r => r.replace(/[^0-9]/g, "").slice(0, 2), warn: "Counts are whole numbers 1 to 99", norm: intNorm })),
+ { k: "tag", csv: "Tag", td: "num-col", c: "num-input tag-input", ok: v => /^[A-Za-z0-9]{1,8}$/.test(v), msg: "Tag: up to 8 letters/numbers",
+   filter: r => r.replace(/[^A-Za-z0-9]/g, "").slice(0, 8), warn: "Tag: letters and numbers only, max 8" },
+ { k: "dia", csv: "Diameter", td: "num-col", c: "num-input", mode: "decimal", ok: v => /^\d{1,3}\.\d$/.test(v) && +v >= 2.5 && +v <= 999.9,
+   msg: "Diameter needs one decimal place (e.g. 12.0), from 2.5 to 999.9", filter: r => dec(r, 3), warn: "Diameter: numbers and one decimal point only" },
+ { k: "state", csv: "State", td: "state-col", c: "state-input", ok: v => STATES.includes(v), msg: "State: Alive, Dead or Not found (type A, D or N)", adv: 1,
+   filter: (r, e) => (e.inputType || "").startsWith("delete") ? "" : (STATES.find(s => s.toLowerCase().startsWith(r.toLowerCase())) || ""), warn: "State: A (Alive), D (Dead) or N (Not found)" },
+ { k: "decay", csv: "Decay", td: "num-col", c: "num-input", mode: "numeric", ok: v => /^[0-4]$/.test(v), msg: "Decay is 0 to 4",
+   filter: r => r.replace(/[^0-4]/g, "").slice(0, 1), warn: "Decay: 0 to 4 only", adv: 1 },
+ { k: "height", csv: "Height", td: "num-col", c: "num-input", mode: "decimal", ok: v => /^\d{1,2}\.\d$/.test(v) && +v >= 1 && +v <= 99.9,
+   msg: "Height needs one decimal place (e.g. 5.0), from 1.0 to 99.9", filter: r => dec(r, 2), warn: "Height: numbers and one decimal point only" },
+ { k: "angle", csv: "Angle", td: "num-col", c: "num-input", mode: "numeric", ok: v => /^\d{2}$/.test(v) && +v >= 30 && +v <= 80, msg: "Angle is a whole number from 30 to 80",
+   filter: r => r.replace(/[^0-9]/g, "").slice(0, 2), warn: "Angle: whole numbers 30 to 80" },
+ { k: "assoc", csv: "Association", td: "num-col", c: "num-input", mode: "numeric", ok: v => /^\d{1,3}$/.test(v) && +v >= 1, msg: "Association is a whole number from 1 to 999",
+   filter: r => r.replace(/[^0-9]/g, "").slice(0, 3), warn: "Association: whole numbers 1 to 999", norm: intNorm },
+ { k: "notes", csv: "Notes", td: "notes-col", c: "notes-input" }
+];
+const FK = Object.fromEntries(D.map(f => [f.k, f]));
+const HEADERS = D.flatMap(f => f.k === "code" ? [f.csv, "SpeciesName"] : [f.csv]);
+const q = (tr, k) => tr.querySelector(`[data-k="${k}"]`);
+
+/* Species list */
+function rebuildDatalist() {
+ $("species-list").replaceChildren(...Object.entries(speciesLookup).sort(([a], [b]) => a.localeCompare(b))
+  .map(([code, name]) => Object.assign(document.createElement("option"), { value: code, textContent: name })));
+}
+function applySpecies(text) {
+ const rows = parseCSV(text), head = (rows[0] || []).map(x => x.trim().toLowerCase());
+ let ci = head.indexOf("nvscode"), ni = head.indexOf("speciesname"), start = 1;
+ if (ci < 0 || ni < 0) { ci = 0; ni = 1; start = 0; }
+ speciesLookup = { DEAD: "Dead" };
+ for (const r of rows.slice(start)) { const c = (r[ci] || "").trim().toUpperCase(); if (c) speciesLookup[c] = (r[ni] || "").trim(); }
+ rebuildDatalist();
+ for (const tr of tbody.children) applyName(tr);
+ statusEl.textContent = Object.keys(speciesLookup).length + " species loaded";
+}
+function applyName(tr) {
+ const inp = q(tr, "code"), cell = tr.querySelector(".name-cell"), code = inp.value.trim().toUpperCase();
+ inp.dataset.code = code;
+ if (!code) { cell.textContent = ""; cell.classList.remove("unknown"); return; }
+ if (code in speciesLookup) { cell.textContent = speciesLookup[code]; cell.classList.remove("unknown"); }
+ else { cell.textContent = "Unknown Code"; cell.classList.add("unknown"); }
+ inp.value = code;
+}
+function autocompleteCode(inp) {
+ const t = inp.value.trim().toUpperCase();
+ if (!t || t in speciesLookup) return;
+ const hits = Object.keys(speciesLookup).filter(c => c.includes(t) || speciesLookup[c].toUpperCase().includes(t));
+ if (hits.length === 1) { inp.value = hits[0]; commitCode(inp.closest("tr")); }
+}
+
+/* Validation */
+const checked = tr => [...tr.querySelectorAll("input")].filter(el => FK[el.dataset.k]?.ok);
+function validateCell(el) {
+ const f = FK[el.dataset.k];
+ if (!f || !f.ok) return true;
+ const v = el.value.trim(), ok = v === "" || f.ok(v);
+ const unknown = ok && f.k === "plot" && v && siteTransects && !siteTransects.has(v);
+ el.classList.toggle("bad", !ok || !!unknown);
+ el.title = !ok ? f.msg : unknown ? "Transect is not in the Site data file (warning only - you can still save)" : "";
+ return ok;
+}
+function firstInvalid() {
+ for (const tr of tbody.children) {
+  if (!q(tr, "code").value.trim()) continue;
+  for (const k of ["plot", "sub"]) { const el = q(tr, k); if (!el.value.trim()) { el.classList.add("bad"); return el; } }
+  for (const el of checked(tr)) if (!validateCell(el)) return el;
+ }
+ return null;
+}
+function applySite(text) {
+ const rows = parseCSV(text), head = (rows[0] || []).map(x => x.trim().toLowerCase());
+ let ci = head.indexOf("transect"), start = 1;
+ if (ci < 0) { ci = 0; start = 0; }
+ siteTransects = new Set(rows.slice(start).map(r => (r[ci] || "").trim()).filter(Boolean));
+ $("site-list").replaceChildren(...[...siteTransects].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  .map(t => Object.assign(document.createElement("option"), { value: t })));
+ for (const el of tbody.querySelectorAll('[data-k="plot"]')) validateCell(el);
+ const off = [...tbody.querySelectorAll('[data-k="plot"].bad')].filter(el => el.value.trim()).length;
+ statusEl.textContent = siteTransects.size + " Site transects loaded" + (off ? " - " + off + " row(s) not in Site list (red)" : "");
+}
+function unkNote() {
+ let n = 0;
+ for (const tr of tbody.children) if (q(tr, "code").value.trim() && q(tr, "plot").classList.contains("bad")) n++;
+ return n ? " - note: " + n + " row(s) have a Transect not in the Site list" : "";
+}
+let warnTimer;
+function warn(msg) {
+ statusEl.textContent = msg; statusEl.style.color = "#ffb347";
+ clearTimeout(warnTimer);
+ warnTimer = setTimeout(() => { statusEl.style.color = ""; if (statusEl.textContent === msg) statusEl.textContent = ""; }, 3000);
+}
+// While typing: strip disallowed characters (with a warning), validate, auto-advance where useful
+tbody.addEventListener("input", e => {
+ const el = e.target, f = FK[el.dataset.k];
+ if (!f || !f.filter) return;
+ const raw = el.value, clean = f.filter(raw, e);
+ if (clean !== raw) {
+  if (clean.length < raw.length && !(e.inputType || "").startsWith("delete")) warn(f.k === "plot" && /^[A-Za-z0-9]/.test(raw) ? f.warn : f.k === "plot" ? "Letters and numbers only" : f.warn);
+  el.value = clean;
+ }
+ validateCell(el);
+ if (f.adv && clean && f.ok(clean) && e.inputType) {
+  const row = el.closest("tr"); moveGrid([...tbody.children].indexOf(row), cellsOf(row).indexOf(el) + 1);
+ }
+});
+// Tidy numbers on leaving a cell (07 -> 7) and re-check
+tbody.addEventListener("focusout", e => {
+ const el = e.target, f = FK[el.dataset.k];
+ if (f?.norm) el.value = f.norm(el.value);
+ if (f?.ok) validateCell(el);
+});
+
+/* Grid */
+const cellsOf = row => [...row.querySelectorAll("input")];
+function moveGrid(r, c) {
+ const target = cellsOf(tbody.children[r] || document.body)[c];
+ if (!target) return;
+ target.focus(); target.select?.();
+ target.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+function addRow(v = {}) {
+ const tr = document.createElement("tr");
+ tr.innerHTML = D.map(f => `<td class="${f.td}"><input class="${f.c}" data-k="${f.k}" autocomplete="off"${f.list ? ` list="${f.list}"` : ""}${f.mode ? ` inputmode="${f.mode}"` : ""}></td>`
+  + (f.k === "code" ? '<td class="s4 name-cell"></td>' : "")).join("");
+ for (const f of D) q(tr, f.k).value = f.k === "notes" ? (v.notes || "").slice(0, NOTES_MAX) : (v[f.k] || "");
+ tbody.appendChild(tr);
+ checked(tr).forEach(validateCell);
+ if (v.code) applyName(tr);
+ return tr;
+}
+// On species code entry: fill name, copy Transect AND Subplot from the row above if blank, keep a blank end row
+function commitCode(tr) {
+ applyName(tr);
+ const prev = tr.previousElementSibling, code = q(tr, "code").value;
+ if (prev && code) for (const k of ["plot", "sub"]) {
+  const el = q(tr, k);
+  if (!el.value.trim()) el.value = q(prev, k).value;
+  validateCell(el);
+ }
+ if (code && tr === tbody.lastElementChild) addRow();
+}
+
+/* Row actions */
+tbody.addEventListener("focusin", e => lastRow = e.target.closest("tr"));
+function deleteRow(tr) {
+ if (!tr || !tr.isConnected) return;
+ if (tr === tbody.lastElementChild) { statusEl.textContent = "Can't delete the blank end row"; return; }
+ const i = [...tbody.children].indexOf(tr);
+ tr.remove(); lastRow = null;
+ moveGrid(Math.min(i, tbody.children.length - 1), 2);
+ statusEl.textContent = "Row deleted";
+}
+function insertRowBelow(tr) {
+ if (!tr || !tr.isConnected) tr = tbody.lastElementChild;
+ const inp = q(tr, "code"), wasLast = tr === tbody.lastElementChild;
+ if (inp.value.trim() && inp.value.trim().toUpperCase() !== inp.dataset.code) { autocompleteCode(inp); commitCode(tr); }
+ if (!(wasLast && tr.nextElementSibling)) tr.after(addRow());
+ moveGrid([...tbody.children].indexOf(tr) + 1, 2);
+}
+
+/* Events */
+tbody.addEventListener("focusout", e => {
+ const el = e.target;
+ if (el.classList.contains("code-input") && el.value.trim().toUpperCase() !== (el.dataset.code ?? "")) commitCode(el.closest("tr"));
+});
+tbody.addEventListener("change", e => e.target.classList.contains("code-input") && commitCode(e.target.closest("tr")));
+tbody.addEventListener("input", e => {
+ if (e.target.classList.contains("code-input") && (!e.inputType || e.inputType === "insertReplacementText")) commitCode(e.target.closest("tr"));
+});
+// Arrows/Enter move; Ctrl+Left/Right = species code / end of row; Ctrl+Enter insert row; Ctrl+Delete delete row
+document.addEventListener("keydown", e => {
+ const t = e.target, row = t.closest?.("tr");
+ if (!row || row.parentElement !== tbody) return;
+ const isCode = t.classList.contains("code-input"), isNotes = t.classList.contains("notes-input");
+ if (e.ctrlKey && e.key === "Delete") { e.preventDefault(); return deleteRow(row); }
+ if (e.ctrlKey && e.key === "Enter") { e.preventDefault(); return insertRowBelow(row); }
+ if (e.ctrlKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+  e.preventDefault();
+  if (isCode && e.key === "ArrowRight") autocompleteCode(t);
+  return moveGrid([...tbody.children].indexOf(row), e.key === "ArrowLeft" ? 2 : cellsOf(row).length - 1);
+ }
+ if (isNotes && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
+ const moves = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0], Enter: [1, 0] };
+ const m = moves[e.key];
+ if (!m) return;
+ if (isCode) { if (e.key === "Enter" && t.value.trim()) commitCode(row); if (e.key === "ArrowRight") autocompleteCode(t); }
+ e.preventDefault();
+ moveGrid([...tbody.children].indexOf(row) + m[0], cellsOf(row).indexOf(t) + m[1]);
+});
+
+/* Save / open */
+function exportData() {
+ const lines = [HEADERS.map(csvField).join(",")];
+ for (const tr of tbody.children) {
+  const code = q(tr, "code").value.trim();
+  if (!code) continue;
+  const name = tr.querySelector(".name-cell").textContent;
+  lines.push(D.flatMap(f => {
+   const val = f.k === "notes" ? q(tr, f.k).value : q(tr, f.k).value.trim();
+   return f.k === "code" ? [val, name === "Unknown Code" ? "" : name] : [val];
+  }).map(csvField).join(","));
+ }
+ return lines.join("\r\n") + "\r\n";
+}
+async function saveData() {
+ const bad = firstInvalid();
+ if (bad) { bad.focus(); bad.select?.(); statusEl.textContent = "Fix the red cells (or fill missing Transect/Subplot) before saving"; return; }
+ const text = exportData(), count = text.trim().split(/\r?\n/).length - 1, d = new Date();
+ const name = `subplot_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}.csv`;
+ if (window.showSaveFilePicker) {
+  try {
+   const w = await (await showSaveFilePicker({ suggestedName: name, types: [{ description: "CSV files", accept: { "text/csv": [".csv"] } }] })).createWritable();
+   await w.write(text); await w.close();
+   statusEl.textContent = "Saved " + count + " rows" + unkNote(); return;
+  } catch (err) { if (err.name === "AbortError") { statusEl.textContent = "Save cancelled"; return; } console.error(err); }
+ }
+ const fn = prompt("Save CSV as:", name);
+ if (!fn) { statusEl.textContent = "Save cancelled"; return; }
+ const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: fn.endsWith(".csv") ? fn : fn + ".csv" });
+ document.body.appendChild(a); a.click(); a.remove();
+ setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+ statusEl.textContent = "Saved " + count + " rows" + unkNote();
+}
+// Columns are matched by header name, so files saved with the old column order still open correctly
+function openFromText(text) {
+ const all = parseCSV(text), norm = s => s.toLowerCase().replace(/[^a-z0-9.]/g, "");
+ const head = (all[0] || []).map(norm), idx = name => head.indexOf(norm(name));
+ tbody.innerHTML = "";
+ for (const r of all.slice(1)) {
+  const v = {};
+  for (const f of D) { let i = idx(f.csv); if (i < 0 && f.k === "sap") i = idx("Sapling (135-2.5)"); /* accept old heading */ v[f.k] = i >= 0 ? (f.k === "notes" ? r[i] || "" : (r[i] || "").trim()) : ""; }
+  v.code = v.code.toUpperCase();
+  const tr = addRow(v), fileName = r[idx("SpeciesName")] || "", cell = tr.querySelector(".name-cell");
+  if (fileName && cell.textContent === "Unknown Code") { cell.textContent = fileName; cell.classList.remove("unknown"); }
+ }
+ addRow();
+ statusEl.textContent = "Opened " + (all.length - 1) + " rows";
+}
+
+/* Drafts */
+function saveDraft() { try { localStorage.setItem("subplotDraft", exportData()); statusEl.textContent = "Draft saved"; } catch (e) { statusEl.textContent = "Could not save draft"; } }
+function loadDraft() {
+ const t = localStorage.getItem("subplotDraft");
+ if (!t) { statusEl.textContent = "No draft found"; return; }
+ if (confirm("Replace the table with the saved draft?")) openFromText(t);
+}
+setInterval(() => { try { localStorage.setItem("subplotDraft", exportData()); } catch (e) {} }, 180000);
+
+/* Toolbar */
+$("btn-site").onclick = () => $("file-site").click();
+$("btn-species").onclick = () => $("file-species").click();
+$("btn-open").onclick = () => $("file-open").click();
+$("btn-save").onclick = saveData;
+$("btn-save-draft").onclick = saveDraft;
+$("btn-load-draft").onclick = loadDraft;
+$("btn-del").onclick = () => deleteRow(lastRow);
+$("btn-ins").onclick = () => insertRowBelow(lastRow);
+for (const [id, fn] of [["file-site", applySite], ["file-species", applySpecies], ["file-open", openFromText]]) {
+ $(id).addEventListener("change", async e => { const f = e.target.files[0]; if (f) fn(await f.text()); e.target.value = ""; });
+}
+
+rebuildDatalist();
+addRow();
+</script></body></html>

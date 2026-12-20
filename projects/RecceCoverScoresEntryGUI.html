@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Recce cover scores</title>
+<style>
+/* =====================================================================
+   STYLES
+   ===================================================================== */
+
+/* ---------- Page & toolbar ---------- */
+body{margin:0;font-family:Arial,sans-serif}
+#toolbar{position:fixed;top:0;left:0;right:0;height:36px;background:#333;color:#fff;display:flex;align-items:center;gap:8px;padding:0 8px;z-index:100;font-size:13px}
+#toolbar button{padding:4px 10px;cursor:pointer}
+#status{margin-left:auto;opacity:.85}
+
+/* ---------- Table layout ---------- */
+.table-container{position:absolute;top:36px;bottom:0;left:0;right:0;overflow:auto}
+table{border-collapse:collapse}
+th,td{border:1px solid #bbb;white-space:nowrap;padding:0}
+th{position:sticky;top:0;background:#ececec;z-index:20;padding:2px;font-size:12px;white-space:normal}
+input{width:100%;box-sizing:border-box;border:none;padding:4px;font-size:14px}
+tr:nth-child(10n) td{border-bottom:2px solid #555}   /* heavier line every 10 rows */
+
+/* ---------- Frozen (sticky) first three columns ---------- */
+.s1,.s2,.s3{position:sticky;background:#fff;z-index:10;width:var(--w);min-width:var(--w);max-width:var(--w)}
+.s1{left:0;--w:70px}.s2{left:70px;--w:70px}.s3{left:140px;--w:150px}   /* widths of first three columns */
+th.s1,th.s2,th.s3{z-index:30;background:#ececec}
+
+/* ---------- Score and notes columns ---------- */
+.score-col{width:60px;min-width:60px;max-width:60px}
+.score-input{text-align:center;font-weight:bold}
+.notes-col{width:500px;min-width:500px}
+
+/* ---------- Cell states ---------- */
+.name-cell{background:#f5f5f5;padding-left:6px;overflow:hidden;text-overflow:ellipsis}
+.unknown{background:#ffd8d8;color:red;font-weight:bold}          /* species code not in the loaded list */
+input.bad{background:#ffd8d8;color:red;font-weight:bold}         /* invalid Transect / score value */
+</style>
+</head>
+<body>
+
+ <!-- ===================================================================== -->
+ <!-- HTML STRUCTURE -->
+ <!-- ===================================================================== -->
+ <div id="toolbar">
+  <button id="btn-site">Load Site csv</button>
+  <button id="btn-species">Load Specie Names csv</button>
+  <button id="btn-open">Open Data .csv</button>
+  <button id="btn-save">Save Data .csv</button>
+  <button id="btn-save-draft">Save temporary draft</button>
+  <button id="btn-load-draft">Refresh lost draft</button>
+  <button id="btn-del" title="Ctrl+Delete">Delete row</button>
+  <button id="btn-ins" title="Ctrl+Enter">Insert row below</button>
+  <span id="status">Load Site csv, then species names csv</span>
+</div>
+
+<!-- Hidden file pickers, triggered by the toolbar buttons -->
+<input type="file" id="file-site" accept=".csv,text/csv" hidden>
+<input type="file" id="file-species" accept=".csv,text/csv" hidden>
+<input type="file" id="file-open" accept=".csv,text/csv" hidden>
+<datalist id="species-list"></datalist>
+<datalist id="transect-list"></datalist>
+
+<div class="table-container"><table>
+  <thead><tr id="header-row">
+    <th class="s1">Transect</th><th class="s2">Species Code</th><th class="s3">Species Name</th>
+    <th class="score-col">5-12</th><th class="score-col">2-5</th><th class="score-col">1-2</th>
+    <th class="score-col">0.3-1</th><th class="score-col">0.1-0.3</th><th class="score-col">&lt;0.1</th>
+    <th class="score-col">Epiphytes</th><th class="notes-col">Notes</th>
+  </tr></thead>
+  <tbody id="tbody"></tbody>
+</table></div>
+
+<script>
+/* =====================================================================
+   1. SETUP: constants, shortcuts and shared state
+   ===================================================================== */
+
+const $ = id => document.getElementById(id);
+
+// Score columns, in order. Each cell holds a single digit 1-6 (or is empty).
+const SCORE_COLS = ["5-12", "2-5", "1-2", "0.3-1", "0.1-0.3", "<0.1", "Epiphytes"];
+const NSCORES = SCORE_COLS.length;
+const NOTES_MAX = 600;                    // maximum characters in Notes
+
+const tbody = $("tbody"), statusEl = $("status");
+let siteTransects = null;                 // Set of Transect names from the Site .csv (null = not loaded, no check)
+const pad2 = n => String(n).padStart(2, "0");
+
+let speciesLookup = { DEAD: "Dead", OVERALL: "Overall cover" };     // species code -> species name (DEAD is always available)
+let lastRow = null;                       // last row the user focused (used by the toolbar buttons)
+
+
+
+  
+/* =====================================================================
+   2. CSV HELPERS: reading and writing CSV text
+   ===================================================================== */
+
+// Parse CSV text into an array of rows (arrays of strings). Handles quoted fields and "" escapes.
+function parseCSV(text) {
+  const rows = []; let row = [], f = "", q = false;
+  text = text.replace(/^\uFEFF/, "");                         // strip byte-order mark
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {                                                  // inside quotes
+      if (c !== '"') f += c;
+      else if (text[i + 1] === '"') { f += '"'; i++; }        // escaped quote
+      else q = false;
+    }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }              // end of field
+    else if (c === "\n" || c === "\r") {                      // end of row
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(f); f = ""; rows.push(row); row = [];
+    }
+    else f += c;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim()));             // drop blank lines
+}
+
+const Q = String.fromCharCode(34);   // a double quote, kept out of regex/template literals (confuses some editors)
+
+// Quote a value for CSV output only when it needs it
+const csvField = v => { v = String(v); return /[,\n\r\x22]/.test(v) ? Q + v.split(Q).join(Q + Q) + Q : v; };
+
+
+/* =====================================================================
+   3. SPECIES LIST: loading codes and filling in names
+   ===================================================================== */
+
+// Rebuild the dropdown suggestions (sorted by code) for the Species Code inputs
+function rebuildDatalist() {
+  $("species-list").replaceChildren(...Object.entries(speciesLookup).sort(([a], [b]) => a.localeCompare(b))
+    .map(([code, name]) => Object.assign(document.createElement("option"), { value: code, textContent: name })));
+}
+
+// Load a species csv. Uses columns "nvscode" and "speciesname" if present, else column 1 = code, column 2 = name.
+function applySpecies(text) {
+  const rows = parseCSV(text), head = (rows[0] || []).map(x => x.trim().toLowerCase());
+  let ci = head.indexOf("nvscode"), ni = head.indexOf("speciesname"), start = 1;
+  if (ci < 0) [ci, ni, start] = [0, 1, 0];                    // no header found: assume first two columns
+    speciesLookup = { OVERALL: "Overall cover", DEAD: "Dead" };
+  for (const r of rows.slice(start)) {
+    const code = (r[ci] || "").trim().toUpperCase();
+    if (code) speciesLookup[code] = (r[ni] || "").trim();
+  }
+  rebuildDatalist();
+  for (const tr of tbody.children) applyName(tr);             // refresh names on existing rows
+  statusEl.textContent = Object.keys(speciesLookup).length + " species codes loaded";
+}
+
+// Fill in the Species Name cell for a row from its code (red "Unknown Code" if not in the list)
+function applyName(tr) {
+  const inp = tr.querySelector(".code-input"), td = tr.querySelector(".name-cell");
+  const code = inp.value = inp.value.trim().toUpperCase();
+  inp.dataset.code = code;                                    // remember which code the name cell reflects
+  const known = code in speciesLookup;
+  td.textContent = !code ? "" : known ? speciesLookup[code] : "Unknown Code";
+  td.classList.toggle("unknown", !!code && !known);
+}
+
+// If exactly one species matches the typed text (in code or name), accept it
+function autocompleteCode(inp) {
+  const t = inp.value.trim().toUpperCase();
+  if (!t || t in speciesLookup) return;
+  const hits = Object.keys(speciesLookup).filter(c => c.includes(t) || speciesLookup[c].toUpperCase().includes(t));
+  if (hits.length === 1) { inp.value = hits[0]; commitCode(inp.closest("tr")); }
+}
+
+
+/* =====================================================================
+   4. VALIDATION: Transect and score rules
+   ===================================================================== */
+
+// Transect: must start with a letter or digit; after that letters, digits, _, - ( ) and spaces are allowed.
+const TRANSECT_RE = /^[A-Za-z0-9][A-Za-z0-9 _()-]*$/;
+
+// Score: a single digit 1-6
+const SCORE_RE = /^[1-6]$/;
+
+// Check one Transect/score input, turn it red if invalid, and set a hover tooltip.
+// Empty cells count as OK here (a missing Transect is only flagged when saving; scores may be left empty).
+function validateCell(el) {
+  const v = el.value.trim();
+  const isPlot = el.classList.contains("plot-input");
+  const ok = v === "" || (isPlot ? TRANSECT_RE : SCORE_RE).test(v);
+  const unknown = ok && isPlot && v !== "" && siteTransects && !siteTransects.has(v);   // not in the Site file
+  el.classList.toggle("bad", !ok || !!unknown);
+  el.title = !ok ? (isPlot
+    ? "Transect names must start with a letter or number"
+    : "Score must be a single digit from 1 to 6")
+    : unknown ? "Transect is not in the Site data file (warning only - you can still save)" : "";
+  return ok;                      // an unknown Transect is a red warning only: it never blocks saving
+}
+
+// Find the first invalid or missing Transect, or invalid score, in rows that have a species code.
+// Returns the offending input, or null if everything is fine.
+function firstInvalid() {
+  for (const tr of tbody.children) {
+    if (!tr.querySelector(".code-input").value.trim()) continue;   // ignore rows without a species
+    const plot = tr.querySelector(".plot-input");
+    if (!plot.value.trim()) { plot.classList.add("bad"); return plot; }   // missing Transect
+    if (!validateCell(plot)) return plot;                                 // bad Transect
+    for (const el of tr.querySelectorAll(".score-input")) if (!validateCell(el)) return el;
+  }
+  return null;
+}
+
+
+
+/* ---------- Site list: Transect names must exist in the Site data .csv ---------- */
+// Load the Site data .csv (from the Site entry GUI). Uses the "Transect" column, else column 1.
+function applySite(text) {
+  const rows = parseCSV(text), head = (rows[0] || []).map(x => x.trim().toLowerCase());
+  let ci = head.indexOf("transect"), start = 1;
+  if (ci < 0) [ci, start] = [0, 0];
+  siteTransects = new Set();
+  for (const r of rows.slice(start)) { const t = (r[ci] || "").trim(); if (t) siteTransects.add(t); }
+  $("transect-list").replaceChildren(...[...siteTransects].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+    .map(t => Object.assign(document.createElement("option"), { value: t })));
+  let off = 0;
+  for (const el of tbody.querySelectorAll(".plot-input")) if (!validateCell(el)) off++;   // re-check existing rows
+  statusEl.textContent = `${siteTransects.size} Site transects loaded` + (off ? ` - ${off} row(s) not in Site list (red)` : "");
+}
+
+// Note for the status bar after saving: rows whose Transect is not in the Site list (warning only, never blocks saving)
+function unkNote() {
+  let n = 0;
+  for (const tr of tbody.children) if (tr.querySelector(".code-input").value.trim() && tr.querySelector(".plot-input").classList.contains("bad")) n++;
+  return n ? ` - note: ${n} row(s) have a Transect not in the Site list` : "";
+}
+
+const WARN_FIRST = "Letters and numbers only";
+const WARN_REST  = "Letters, numbers, space, _ - ( ) only";
+const WARN_SCORE = "Scores are 1 to 6 only";
+
+// Show a warning in the status bar (orange) for 3 seconds
+let warnTimer;
+function warn(msg) {
+  statusEl.textContent = msg;
+  statusEl.style.color = "#ffb347";
+  clearTimeout(warnTimer);
+  warnTimer = setTimeout(() => {
+    statusEl.style.color = "";
+    if (statusEl.textContent === msg) statusEl.textContent = "";
+  }, 3000);
+}
+
+// While typing: strip disallowed characters (with a warning), then re-validate
+tbody.addEventListener("input", e => {
+  const el = e.target;
+  if (el.classList.contains("plot-input")) {
+    const raw = el.value;
+    const clean = raw.replace(/[^A-Za-z0-9 _()-]/g, "")   // remove disallowed characters
+                     .replace(/^[^A-Za-z0-9]+/, "");      // first character must be a letter or number
+    if (clean !== raw) {
+      warn(/^[A-Za-z0-9]/.test(raw) ? WARN_REST : WARN_FIRST);
+      el.value = clean;
+    }
+  }
+  else if (el.classList.contains("score-input")) {
+    const raw = el.value, clean = raw.replace(/[^1-6]/g, "").slice(0, 1);
+    if (!clean && raw) warn(WARN_SCORE);
+    el.value = clean;
+    validateCell(el);
+    // A valid score was just typed: jump to the next cell to the right
+    if (clean && e.inputType) {
+      const row = el.closest("tr");
+      moveGrid([...tbody.children].indexOf(row), cellsOf(row).indexOf(el) + 1);
+    }
+    return;
+  }
+  else return;
+  validateCell(el);
+});
+
+
+/* =====================================================================
+   5. GRID: building rows and moving between cells
+   ===================================================================== */
+
+// All keyboard-navigable cells in a row, left to right
+const cellsOf = row => [...row.querySelectorAll(".plot-input,.code-input,.score-input,.notes-input")];
+
+// Focus the cell at row index r, cell index c
+function moveGrid(r, c) {
+  const target = cellsOf(tbody.children[r] || document.body)[c];
+  if (!target) return;
+  target.focus(); target.select?.();
+  target.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+// Create a row (optionally pre-filled) and append it to the table
+function addRow(plot = "", code = "", scores = [], notes = "") {
+  const tr = document.createElement("tr");
+  tr.innerHTML =
+      '<td class="s1"><input class="plot-input" list="transect-list"></td>'
+    + '<td class="s2"><input class="code-input" list="species-list"></td>'
+    + '<td class="s3 name-cell"></td>'
+    + Array.from({ length: NSCORES }, () => '<td class="score-col"><input class="score-input" maxlength="1" inputmode="numeric"></td>').join("")
+    + `<td class="notes-col"><input class="notes-input" maxlength="${NOTES_MAX}"></td>`;
+  // Set values through the DOM so quotes and special characters are safe
+  tr.querySelector(".plot-input").value = plot;
+  tr.querySelector(".code-input").value = code;
+  tr.querySelectorAll(".score-input").forEach((el, i) => el.value = scores[i] || "");
+  tr.querySelector(".notes-input").value = notes.slice(0, NOTES_MAX);
+  tbody.appendChild(tr);
+  tr.querySelectorAll(".plot-input,.score-input").forEach(validateCell);   // flag bad values from opened files
+  if (code) applyName(tr);
+  return tr;
+}
+
+// Called when a species code is entered/changed:
+//  - fills the name, copies Transect from the row above if blank,
+//  - and makes sure there is always a blank row at the end
+function commitCode(tr) {
+  applyName(tr);
+  const prev = tr.previousElementSibling, code = tr.querySelector(".code-input").value;
+  if (prev && code) {
+    const el = tr.querySelector(".plot-input");
+    if (!el.value.trim()) el.value = prev.querySelector(".plot-input").value;
+    validateCell(el);
+  }
+  if (code && tr === tbody.lastElementChild) addRow();
+}
+
+
+/* =====================================================================
+   6. ROW ACTIONS: delete and insert
+   ===================================================================== */
+
+tbody.addEventListener("focusin", e => lastRow = e.target.closest("tr"));   // track the row the toolbar buttons act on
+
+// Delete a row (the blank end row is protected)
+function deleteRow(tr) {
+  if (!tr || !tr.isConnected) return;
+  if (tr === tbody.lastElementChild) { statusEl.textContent = "Can't delete the blank end row"; return; }
+  const i = [...tbody.children].indexOf(tr);
+  tr.remove(); lastRow = null;
+  moveGrid(Math.min(i, tbody.children.length - 1), 1);
+  statusEl.textContent = "Row deleted";
+}
+
+// Insert a blank row below the given row and move to its species code cell
+function insertRowBelow(tr) {
+  if (!tr || !tr.isConnected) tr = tbody.lastElementChild;
+  const inp = tr.querySelector(".code-input"), wasLast = tr === tbody.lastElementChild;
+  if (inp.value.trim() && inp.value.trim().toUpperCase() !== inp.dataset.code) {   // only resolve a code not yet looked up
+    autocompleteCode(inp);                                                          // accept a unique partial match
+    commitCode(tr);
+  }
+  if (!(wasLast && tr.nextElementSibling)) tr.after(addRow());   // commit may already have added the end row
+  moveGrid([...tbody.children].indexOf(tr) + 1, 1);
+}
+
+
+/* =====================================================================
+   7. EVENT HANDLERS: code-cell commits and keyboard shortcuts
+   ===================================================================== */
+
+// Safety net: whenever the code cell is left, make sure its name is filled in
+tbody.addEventListener("focusout", e => {
+  const el = e.target;
+  if (el.classList.contains("code-input") && el.value.trim().toUpperCase() !== (el.dataset.code ?? "")) commitCode(el.closest("tr"));
+});
+
+// Commit the code when the input changes
+tbody.addEventListener("change", e => e.target.classList.contains("code-input") && commitCode(e.target.closest("tr")));
+
+// Choosing an option from the popup list fires "input" without a typed character
+tbody.addEventListener("input", e => {
+  if (e.target.classList.contains("code-input") && (!e.inputType || e.inputType === "insertReplacementText")) commitCode(e.target.closest("tr"));
+});
+
+// Keyboard shortcuts:
+//   Arrow keys / Enter  move around the grid (Left/Right edit text normally inside Notes)
+//   Ctrl+Left / Right   jump to species code / end of row
+//   Ctrl+Enter          insert row below
+//   Ctrl+Delete         delete row
+document.addEventListener("keydown", e => {
+  const t = e.target, row = t.closest?.("tr");
+  if (!row || row.parentElement !== tbody) return;
+  const isCode = t.classList.contains("code-input"), isNotes = t.classList.contains("notes-input");
+
+  if (e.ctrlKey && e.key === "Delete") { e.preventDefault(); return deleteRow(row); }
+  if (e.ctrlKey && e.key === "Enter")  { e.preventDefault(); return insertRowBelow(row); }
+
+  if (e.ctrlKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    e.preventDefault();
+    if (isCode && e.key === "ArrowRight") autocompleteCode(t);
+    const rowIdx = [...tbody.children].indexOf(row);
+    return moveGrid(rowIdx, e.key === "ArrowLeft" ? 1 : cellsOf(row).length - 1);
+  }
+
+  // In Notes, plain Left/Right move the text cursor as normal
+  if (isNotes && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
+
+  // Plain movement: [rowChange, cellChange]
+  const moves = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0], Enter: [1, 0] };
+  const m = moves[e.key];
+  if (!m) return;
+  if (isCode) { if (e.key === "Enter" && t.value.trim()) commitCode(row); if (e.key === "ArrowRight") autocompleteCode(t); }
+  e.preventDefault();
+  moveGrid([...tbody.children].indexOf(row) + m[0], cellsOf(row).indexOf(t) + m[1]);
+});
+
+
+/* =====================================================================
+   8. SAVE / OPEN: reading and writing the data CSV
+   ===================================================================== */
+
+// Turn the table into CSV text. Rows without a species code are skipped.
+function exportTransect() {
+  const lines = [["Transect", "SpeciesCode", "SpeciesName", ...SCORE_COLS, "Notes"].map(csvField).join(",")];
+  for (const tr of tbody.children) {
+    const code = tr.querySelector(".code-input").value.trim();
+    if (!code) continue;
+    const name = tr.querySelector(".name-cell").textContent;
+    lines.push([tr.querySelector(".plot-input").value, code,
+      name === "Unknown Code" ? "" : name,
+      ...[...tr.querySelectorAll(".score-input")].map(c => c.value.trim()),
+      tr.querySelector(".notes-input").value].map(csvField).join(","));
+  }
+  return lines.join("\r\n") + "\r\n";
+}
+
+// Save the data as a CSV file. Blocked while any Transect/score is invalid.
+// Uses the Save dialog where available, otherwise a normal download.
+async function saveTransect() {
+  const bad = firstInvalid();
+  if (bad) {
+    bad.focus(); bad.select?.();
+    statusEl.textContent = "Fix the red Transect/score cells before saving";
+    return;
+  }
+
+  const text = exportTransect(), count = text.trim().split(/\r?\n/).length - 1, d = new Date();
+  const name = `recce_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}.csv`;
+
+  // Preferred: native Save dialog (Chrome / Edge)
+  if (window.showSaveFilePicker) {
+    try {
+      const w = await (await showSaveFilePicker({ suggestedName: name, types: [{ description: "CSV files", accept: { "text/csv": [".csv"] } }] })).createWritable();
+      await w.write(text); await w.close();
+      statusEl.textContent = `Saved ${count} rows` + unkNote();
+      return;
+    } catch (err) {
+      if (err.name === "AbortError") { statusEl.textContent = "Save cancelled"; return; }
+      console.error(err);
+    }
+  }
+
+  // Fallback: ask for a filename, then trigger a download
+  const fn = prompt("Save CSV as:", name);
+  if (!fn) { statusEl.textContent = "Save cancelled"; return; }
+  const a = Object.assign(document.createElement("a"), {
+    href: URL.createObjectURL(new Blob([text], { type: "text/csv" })),
+    download: fn.endsWith(".csv") ? fn : fn + ".csv"
+  });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  statusEl.textContent = `Saved ${count} rows` + unkNote();
+}
+
+// Replace the table contents with rows from CSV text (also used to restore drafts)
+function openTransectFromText(text) {
+  const rows = parseCSV(text).slice(1);                       // skip header row
+  tbody.innerHTML = "";
+  for (const r of rows) {
+    const scores = r.slice(3, 3 + NSCORES).map(x => x.trim());
+    const tr = addRow(r[0] || "", (r[1] || "").trim().toUpperCase(), scores, r[3 + NSCORES] || "");
+    // With no species list loaded, fall back to the name stored in the file
+    if (Object.keys(speciesLookup).length <= 2 && r[2]) {
+      const td = tr.querySelector(".name-cell");
+      td.textContent = r[2]; td.classList.remove("unknown");
+    }
+  }
+  addRow();                                                   // always finish with a blank row
+  statusEl.textContent = `Opened ${rows.length} rows`;
+}
+
+
+/* =====================================================================
+   9. DRAFTS: temporary backup in the browser (localStorage)
+   Drafts are saved even if values are invalid, so no work is ever lost.
+   ===================================================================== */
+
+function saveDraft() {
+  try {
+    localStorage.setItem("recceDraft", exportTransect());
+    statusEl.textContent = "Draft saved";
+  } catch (e) {
+    statusEl.textContent = "Draft save failed";
+  }
+}
+
+function loadDraft() {
+  try {
+    const draft = localStorage.getItem("recceDraft");
+    if (!draft) { statusEl.textContent = "No draft found"; return; }
+    openTransectFromText(draft);
+    statusEl.textContent = "Draft restored";
+  } catch (e) {
+    statusEl.textContent = "Draft restore failed";
+  }
+}
+
+// Silent autosave every 3 minutes (no status message so it doesn't distract)
+setInterval(() => {
+  try { localStorage.setItem("recceDraft", exportTransect()); } catch (e) {}
+}, 180000);
+
+
+/* =====================================================================
+   10. TOOLBAR: wire up the buttons
+   ===================================================================== */
+
+$("btn-site").onclick       = () => $("file-site").click();
+$("btn-species").onclick    = () => $("file-species").click();
+$("btn-open").onclick       = () => $("file-open").click();
+$("btn-save").onclick       = saveTransect;
+$("btn-save-draft").onclick = saveDraft;
+$("btn-load-draft").onclick = loadDraft;
+$("btn-del").onclick        = () => deleteRow(lastRow);
+$("btn-ins").onclick        = () => insertRowBelow(lastRow);
+
+// When a file is chosen, read it and pass the text to the right handler
+for (const [id, fn] of [["file-site", applySite], ["file-species", applySpecies], ["file-open", openTransectFromText]]) {
+  $(id).addEventListener("change", async e => {
+    const f = e.target.files[0];
+    if (f) fn(await f.text());
+    e.target.value = "";                                      // allow re-choosing the same file
+  });
+}
+
+
+/* =====================================================================
+   11. START UP
+   ===================================================================== */
+
+rebuildDatalist();
+addRow();   // start with one blank row
+</script>
+
+</body>
+</html>

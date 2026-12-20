@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Site data entry</title>
+<style>
+/* ---------- Page & toolbar (same look as the Recce cover scores GUI) ---------- */
+body{margin:0;font-family:Arial,sans-serif}
+#toolbar{position:fixed;top:0;left:0;right:0;height:36px;background:#333;color:#fff;display:flex;align-items:center;gap:8px;padding:0 8px;z-index:100;font-size:13px}
+#toolbar button{padding:4px 10px;cursor:pointer}
+#status{margin-left:auto;opacity:.85}
+.table-container{position:absolute;top:36px;bottom:0;left:0;right:0;overflow:auto}
+table{border-collapse:collapse}
+th,td{border:1px solid #bbb;white-space:nowrap;padding:0}
+th{position:sticky;top:0;background:#ececec;z-index:20;padding:2px;font-size:12px;white-space:normal}
+input{width:100%;box-sizing:border-box;border:none;padding:4px;font-size:14px}
+tr:nth-child(10n) td{border-bottom:2px solid #555}
+/* frozen Transect column */
+.s1{position:sticky;left:0;background:#fff;z-index:10;width:80px;min-width:80px;max-width:80px}
+th.s1{z-index:30;background:#ececec}
+.num{text-align:center}
+#menu{display:none;position:fixed;z-index:200;background:#fff;border:1px solid #555;box-shadow:0 3px 10px rgba(0,0,0,.3);overflow-y:auto;font-size:14px}
+#menu div{padding:3px 8px;cursor:pointer;white-space:nowrap}
+#menu div.cur{font-weight:bold}
+#menu div.sel{background:#2d6cdf;color:#fff}
+input.bad{background:#ffd8d8;color:red;font-weight:bold}
+</style>
+</head>
+<body>
+
+<div id="toolbar">
+  <button id="btn-open">Open Data .csv</button>
+  <button id="btn-save">Save Data .csv</button>
+  <button id="btn-save-draft">Save temporary draft</button>
+  <button id="btn-load-draft">Refresh lost draft</button>
+  <button id="btn-del" title="Ctrl+Delete">Delete row</button>
+  <button id="btn-ins" title="Ctrl+Enter">Insert row below</button>
+  <span id="status">Ready</span>
+</div>
+<input type="file" id="file-open" accept=".csv,text/csv" hidden>
+
+<div class="table-container"><table>
+  <thead><tr id="header-row"></tr></thead>
+  <tbody id="tbody"></tbody>
+</table></div>
+
+<script>
+/* =====================================================================
+   1. SETUP: the column list. Each column has a name, width and rule.
+   Types:  plot (Transect rule) | text | int | dec | list | length | date | utm
+   ===================================================================== */
+const $ = id => document.getElementById(id);
+const tbody = $("tbody"), statusEl = $("status");
+const pad2 = n => String(n).padStart(2, "0");
+
+const PARENT_MATERIALS = ["Alluvium", "Alluvium and till", "Amphibolite", "Ancient volcanics", "Andesite", "Andesite lava", "Anglem complex", "Anorthosite", "Argillite", "Basalt", "Boulders", "Breccia", "Broken formation", "Calc-silicate", "Clay", "Colluvium", "Conglomerate", "Dacite", "Debris", "Diorite", "Dioritic orthogneiss", "Dune sand", "Gabbro", "Gabbronorite", "Glacial drift", "Gneiss", "Granite", "Granite and gneiss", "Granitoid", "Granodiorite", "Granulite", "Gravel", "Greenschist", "Greywacke", "Harzburgite", "Hawaiite", "Ignimbrite", "Limestone", "Loess", "Marble", "Melange", "Metamorphic", "Metasandstone", "Metavolcanics", "Microdiorite", "Migmatite", "Monzodiorite", "Mudstone", "Mudstone (hard)", "Mudstone (soft)", "Mylonite", "Olivine basalt", "Orthogneiss", "Papa", "Paragneiss", "Peat", "Pelite", "Peridotite", "Phyllite", "Plutonics", "Psammite", "Pumice", "Pyroclastic breccia", "Quartz diorite", "Quartz monzodiorite", "Quartzite", "Quartzose rock", "Rhyolite", "Sand", "Sandstone", "Sandstone (hard) - greywacke", "Sandstone (soft)", "Schist", "Sedimentary", "Semischist", "Serpentine", "Shells", "Silt", "Siltstone", "Soft quartzitic sediments", "Spilite", "Tephra", "Till", "Tonalite", "Trondhjemite", "Tuff", "Tuffaceous mudstone", "Tuffaceous sandstone", "Turbidite", "Ultrabasic", "Ultramafic", "Unknown", "Volcanic", "Volcanic breccia", "Volcanic conglomerate", "Volcanic sandstone"];
+const LENGTHS = ["20", "20.1", "25", "40.2", "50"];       // anything else must be a positive number (custom)
+const COLS = [
+    { n: "Transect",        w: 80,  t: "plot", max: 20 },
+  { n: "Length",         w: 66, t: "dec",  min: 9.9, max: 99.9, opts: LENGTHS, dflt: "50" }, // 40.23 m, 44 yds, 2 chains, 
+  { n: "Bearing",         w: 55,  t: "int", min: 1, max: 360 },
+  { n: "Size",            w: 80,  t: "list", opts: ["20x20", "11.27 radius"] },
+  { n: "Intercepts",      w: 55, t: "text", min: 0, max: 100 , dflt: "100" },
+  { n: "Location",        w: 180, t: "text", max: 200 },
+  { n: "Altitude",        w: 65,  t: "int", min: 1, max: 2000 },
+  { n: "Physiography",    w: 100, t: "list", opts: ["Ridge", "Face", "Gulley", "Terrace"] },
+  { n: "Aspect",          w: 60,  t: "int", min: 1, max: 360 },
+  { n: "Slope",           w: 55,  t: "int", min: 0, max: 90 },
+  { n: "Parent Material", w: 160, t: "list", opts: PARENT_MATERIALS, dflt: "Unknown", all: true },
+  { n: "Drainage",        w: 90,  t: "list", opts: ["Good", "Moderate", "Poor"], dflt: "Good" },
+  { n: "Cultural",        w: 180, t: "list", opts: ["None", "Burnt", "Logged", "Mined", "Grazed", "Tracked", "Paired Excl Plot Fenced", "Paired Excl Plot Control"], dflt: "None" },
+  { n: "Treatment",       w: 90,  t: "list", opts: ["", "Exclosure", "Control"], dflt: "" },
+  { n: "Approach",        w: 100, t: "text", max: 60 },
+  { n: "Notes",           w: 400, t: "text", max: 600 },
+  { n: "Date yyyy-mm-dd", w: 120, t: "date", min: 10, max: 10 },
+  { n: "Easting",         w: 75,  t: "utm", min: 7, max: 7 },
+  { n: "Northing",        w: 75,  t: "utm", max: 7 },
+  { n: "Datum",           w: 70,  t: "text", min: 2, max: 20, dflt: "NZTM" },
+  { n: "Bedrock",         w: 60,  t: "int", min: 0, max: 100 },
+  { n: "Broken rock",     w: 65,  t: "int", min: 0, max: 100 },
+  { n: "Rock size",       w: 65,  t: "list", opts: ["", "<30", ">30"], dflt: "" },
+  { n: "Rock type",       w: 100, t: "list", opts: ["Alluvial", "Colluvial", "Moraine", "Volcanic", "Unknown"], dflt: "Unknown", all: true },
+  { n: "Vegetation",      w: 70,  t: "int", min: 0, max: 100 },
+  { n: "NonVasc",        w: 65,  t: "int", min: 0, max: 100 },
+  { n: "Litter",          w: 55,  t: "int", min: 0, max: 100 },
+  { n: "Bare Ground",     w: 65,  t: "int", min: 0, max: 100 },
+  { n: "Rock",            w: 55,  t: "int", min: 0, max: 100 },
+  { n: "Top Height",      w: 65,  t: "dec", min: 0, max: 12 },
+];
+const NC = COLS.length;
+const TEXTY = new Set(["text"]);                      // columns where Left/Right edit text instead of moving cell
+
+// header row
+$("header-row").innerHTML = COLS.map((c, i) =>
+  `<th ${i === 0 ? 'class="s1"' : `style="min-width:${c.w}px;width:${c.w}px"`}>${c.n}</th>`).join("");
+
+// one dropdown list per list/length column
+COLS.forEach((c, i) => { if (c.opts && !c.all) {
+  const dl = document.createElement("datalist"); dl.id = "dl" + i;
+  dl.innerHTML = c.opts.map(o => `<option value="${o.replace(/</g, "&lt;")}">`).join("");
+  document.body.appendChild(dl);
+}});
+
+/* =====================================================================
+   2. CSV HELPERS
+   ===================================================================== */
+function parseCSV(text) {
+  const rows = []; let row = [], f = "", q = false;
+  text = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c !== '"') f += c; else if (text[i + 1] === '"') { f += '"'; i++; } else q = false; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(f); f = ""; rows.push(row); row = []; }
+    else f += c;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim()));
+}
+const Q = String.fromCharCode(34);
+const csvField = v => { v = String(v); return /[,\n\r\x22]/.test(v) ? Q + v.split(Q).join(Q + Q) + Q : v; };
+
+/* =====================================================================
+   3. VALIDATION: one rule per column type. Returns "" when OK, else the tooltip.
+   Empty cells are OK here (a missing Transect is only flagged on save).
+   ===================================================================== */
+const TRANSECT_RE = /^[A-Za-z0-9][A-Za-z0-9 _()-]*$/;      // same Transect rule as the cover scores GUI
+
+function problem(c, v) {
+  v = v.trim();
+  if (v === "") return "";
+  switch (c.t) {
+    case "plot":   return TRANSECT_RE.test(v) ? "" : "Transect names must start with a letter or number";
+    case "text":   return v.length <= c.max ? "" : `Maximum ${c.max} characters`;
+    case "int":    return /^\d+$/.test(v) && +v >= c.min && +v <= c.max ? "" : `Whole number ${c.min} to ${c.max}`;
+    case "dec":    return /^\d+(\.\d+)?$/.test(v) && +v >= c.min && +v <= c.max ? "" : `Number ${c.min} to ${c.max}`;
+    case "list":   return c.opts.some(o => o.toLowerCase() === v.toLowerCase()) ? "" : "Choose: " + c.opts.join(", ");
+    case "length": return /^\d+(\.\d+)? ?m?$/i.test(v) && parseFloat(v) > 0 ? "" : "Pick a length, or type a custom length in metres";
+    case "utm":    return /^\d{7}$/.test(v) ? "" : "Must be exactly 7 digits";
+    case "date": {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v), msg = "Date format is yyyy-mm-dd, e.g. 2026-11-09";
+      if (!m) return msg;
+      const d = new Date(+m[1], +m[2] - 1, +m[3]);
+      return d.getFullYear() === +m[1] && d.getMonth() === +m[2] - 1 && d.getDate() === +m[3] ? "" : msg;
+    }
+  }
+}
+
+// Check one input: red if invalid, with a hover tooltip
+function validateCell(el) {
+  const msg = problem(COLS[el.dataset.i], el.value);
+  el.classList.toggle("bad", !!msg);
+  el.title = msg;
+  return !msg;
+}
+
+// Show a warning in the status bar for 3 seconds
+let warnTimer;
+function warn(msg) {
+  statusEl.textContent = msg; statusEl.style.color = "#ffb347";
+  clearTimeout(warnTimer);
+  warnTimer = setTimeout(() => { statusEl.style.color = ""; if (statusEl.textContent === msg) statusEl.textContent = ""; }, 3000);
+}
+
+// A row "has data" if anything other than the default Datum is filled in
+const inputsOf = tr => [...tr.querySelectorAll("input")];
+const hasData = tr => inputsOf(tr).some(el => el.value.trim() && !(COLS[el.dataset.i].dflt && el.value === COLS[el.dataset.i].dflt));
+
+// First invalid cell, or a missing Transect, in rows that have data
+function firstInvalid() {
+  for (const tr of tbody.children) {
+    if (!hasData(tr)) continue;
+    const els = inputsOf(tr);
+    if (!els[0].value.trim()) { els[0].classList.add("bad"); els[0].title = "Transect is required"; return els[0]; }
+    for (const el of els) if (!validateCell(el)) return el;
+  }
+  return null;
+}
+
+/* =====================================================================
+   3b. DROPDOWN for the long lists (Parent Material, Rock type): shows ALL options when you click the cell,
+   narrows the list as you type.  Up/Down + Enter pick from it, Esc closes it, Alt+Down (or F4) opens it.
+   ===================================================================== */
+const menu = document.createElement("div"); menu.id = "menu"; document.body.appendChild(menu);
+let menuEl = null, menuItems = [], menuIdx = -1, choosing = false;
+const escHtml = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+function hilite() {
+  [...menu.children].forEach((d, k) => d.classList.toggle("sel", k === menuIdx));
+  menu.children[menuIdx]?.scrollIntoView({ block: "nearest" });
+}
+function closeMenu() { menu.style.display = "none"; menuEl = null; }
+function openMenu(el, filter = "") {
+  const c = COLS[el.dataset.i], f = filter.trim().toLowerCase(), cur = el.value.trim().toLowerCase();
+  menuItems = c.opts.filter(o => !f || o.toLowerCase().includes(f));
+  if (!menuItems.length) return closeMenu();
+  menuEl = el;
+  menu.innerHTML = menuItems.map((o, k) => `<div data-k="${k}"${o.toLowerCase() === cur ? ' class="cur"' : ""}>${escHtml(o)}</div>`).join("");
+  menuIdx = f ? 0 : Math.max(0, menuItems.findIndex(o => o.toLowerCase() === cur));
+  const r = el.getBoundingClientRect(), w = Math.max(r.width, 220);
+  const below = innerHeight - r.bottom - 6, above = r.top - 42, useBelow = below >= 160 || below >= above;
+  menu.style.maxHeight = Math.max(80, Math.min(280, useBelow ? below : above)) + "px";
+  menu.style.width = w + "px";
+  menu.style.left = Math.max(0, Math.min(r.left, innerWidth - w - 4)) + "px";
+  menu.style.display = "block";
+  menu.style.top = (useBelow ? r.bottom : r.top - menu.offsetHeight) + "px";
+  hilite();
+}
+function chooseItem(k) {
+  const el = menuEl; if (!el || !menuItems[k]) return;
+  el.value = menuItems[k]; closeMenu();
+  choosing = true; el.dispatchEvent(new Event("input", { bubbles: true })); choosing = false;
+  el.focus(); el.select?.();
+}
+menu.addEventListener("mousedown", e => {            // keep focus in the cell while clicking an option
+  e.preventDefault();
+  const d = e.target.closest("[data-k]"); if (d) chooseItem(+d.dataset.k);
+});
+tbody.addEventListener("mousedown", e => {           // clicking a cell opens the full list
+  const el = e.target; if (el.tagName === "INPUT" && COLS[el.dataset.i].all) openMenu(el);
+});
+document.addEventListener("keydown", e => {          // runs before the grid's own key handling
+  const t = e.target; if (t.tagName !== "INPUT" || !COLS[t.dataset?.i]?.all) return;
+  if (menuEl === t) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault(); e.stopPropagation();
+      menuIdx = (menuIdx + (e.key === "ArrowDown" ? 1 : -1) + menuItems.length) % menuItems.length; return hilite();
+    }
+    if (e.key === "Enter" && menuIdx >= 0) { e.preventDefault(); e.stopPropagation(); return chooseItem(menuIdx); }
+    if (e.key === "Escape") { e.preventDefault(); return closeMenu(); }
+    if (e.key === "Tab") return closeMenu();
+  } else if (e.key === "F4" || (e.altKey && e.key === "ArrowDown")) { e.preventDefault(); e.stopPropagation(); openMenu(t); }
+}, true);
+document.querySelector(".table-container").addEventListener("scroll", closeMenu);
+window.addEventListener("resize", closeMenu);
+
+/* =====================================================================
+   4. TYPING: strip disallowed characters as the user types
+   ===================================================================== */
+tbody.addEventListener("input", e => {
+  const el = e.target; if (el.tagName !== "INPUT") return;
+  const c = COLS[el.dataset.i], raw = el.value; let clean = raw;
+  if (c.t === "plot") {
+    clean = raw.replace(/[^A-Za-z0-9 _()-]/g, "").replace(/^[^A-Za-z0-9]+/, "");
+    if (clean !== raw) warn(/^[A-Za-z0-9]/.test(raw) ? "Letters, numbers, space, _ - ( ) only" : "Letters and numbers only");
+  }
+  else if (c.t === "int" || c.t === "utm") { clean = raw.replace(/\D/g, ""); if (clean !== raw) warn("Digits only"); }
+  else if (c.t === "dec")    { clean = raw.replace(/[^0-9.]/g, "").replace(/^(\d*\.\d*)\./, "$1"); if (clean !== raw) warn("Numbers only"); }
+  else if (c.t === "date")   { clean = raw.replace(/[^0-9-]/g, ""); if (clean !== raw) warn("Date is yyyy-mm-dd, e.g. 2026-11-09"); }
+  else if (c.t === "length") { clean = raw.replace(/[^0-9.mM ]/g, ""); }
+  if (clean !== raw) el.value = clean;
+  validateCell(el);
+  if (c.all && !choosing) openMenu(el, clean);
+  const tr = el.closest("tr");
+  if (tr === tbody.lastElementChild && hasData(tr)) addRow();          // keep a blank row at the end
+  // Easting / Northing: jump on after the 7th digit
+  if (c.t === "utm" && clean.length === 7 && e.inputType) moveGrid(rowIndex(tr), +el.dataset.i + 1);
+});
+
+// Leaving a list/length cell: tidy it ("poor" -> "Poor", "33" -> "33 m")
+tbody.addEventListener("focusout", e => {
+  const el = e.target; if (el.tagName !== "INPUT") return;
+  const c = COLS[el.dataset.i];
+  if (menuEl === el) closeMenu();
+  const v = el.value.trim();
+  if (c.t === "list") { const o = c.opts.find(o => o.toLowerCase() === v.toLowerCase()); if (o) el.value = o; }
+  if (c.t === "length" && problem(c, v) === "" && v) el.value = (c.opts.find(o => o.toLowerCase() === v.toLowerCase()) || parseFloat(v) + " m");
+  validateCell(el);
+});
+
+/* =====================================================================
+   5. GRID: building rows and moving between cells
+   ===================================================================== */
+const rowIndex = tr => [...tbody.children].indexOf(tr);
+const cellsOf = tr => inputsOf(tr);
+
+function moveGrid(r, c) {
+  const row = tbody.children[r]; if (!row) return;
+  const target = cellsOf(row)[c]; if (!target) return;
+  target.focus(); target.select?.();
+  target.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // keep the cell clear of the frozen Transect column and the sticky header
+  const box = document.querySelector(".table-container"), bb = box.getBoundingClientRect(), cr = target.getBoundingClientRect();
+  if (c > 0) { const hide = bb.left + COLS[0].w - cr.left; if (hide > 0) box.scrollLeft -= hide; }
+  const hideTop = bb.top + document.querySelector("thead").offsetHeight - cr.top;
+  if (hideTop > 0) box.scrollTop -= hideTop;
+}
+
+function addRow(values = []) {
+  const tr = document.createElement("tr");
+  tr.innerHTML = COLS.map((c, i) => `<td ${i === 0 ? 'class="s1"' : ""}><input data-i="${i}" ${c.max && c.t !== "int" && c.t !== "dec" ? `maxlength="${c.max}"` : ""}`
+    + ` autocomplete="off" ${c.opts && !c.all ? `list="dl${i}"` : ""} ${["int", "utm", "dec"].includes(c.t) ? 'inputmode="decimal"' : ""} ${c.t === "int" || c.t === "utm" || c.t === "dec" ? 'class="num"' : ""}></td>`).join("");
+  inputsOf(tr).forEach((el, i) => {
+    el.value = (values[i] ?? COLS[i].dflt ?? "").slice(0, 200);
+    if (values.length) validateCell(el);                 // flag bad values from opened files
+  });
+  tbody.appendChild(tr);
+  return tr;
+}
+
+/* =====================================================================
+   6. ROW ACTIONS
+   ===================================================================== */
+let lastRow = null;
+tbody.addEventListener("focusin", e => lastRow = e.target.closest("tr"));
+
+function deleteRow(tr) {
+  if (!tr || !tr.isConnected) return;
+  if (tr === tbody.lastElementChild) { statusEl.textContent = "Can't delete the blank end row"; return; }
+  const i = rowIndex(tr);
+  tr.remove(); lastRow = null;
+  moveGrid(Math.min(i, tbody.children.length - 1), 0);
+  statusEl.textContent = "Row deleted";
+}
+function insertRowBelow(tr) {
+  if (!tr || !tr.isConnected) tr = tbody.lastElementChild;
+  tr.after(addRow());
+  moveGrid(rowIndex(tr) + 1, 0);
+}
+
+/* Keyboard:  arrows / Enter move around the grid (Left/Right edit normally inside free-text cells)
+              Ctrl+Left / Right  first / last cell    Ctrl+Enter insert row    Ctrl+Delete delete row */
+document.addEventListener("keydown", e => {
+  const t = e.target, row = t.closest?.("tr");
+  if (!row || row.parentElement !== tbody) return;
+  if (e.ctrlKey && e.key === "Delete") { e.preventDefault(); return deleteRow(row); }
+  if (e.ctrlKey && e.key === "Enter")  { e.preventDefault(); return insertRowBelow(row); }
+  const i = +t.dataset.i;
+  if (e.ctrlKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    e.preventDefault(); return moveGrid(rowIndex(row), e.key === "ArrowLeft" ? 0 : NC - 1);
+  }
+  // In free-text cells Left/Right edit the text, but at the start/end of the text (or when the whole
+  // cell is selected, which is what happens when you arrive in it) they move to the neighbouring cell.
+  if (TEXTY.has(COLS[i].t) && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.shiftKey) {
+    const len = t.value.length, s0 = t.selectionStart, s1 = t.selectionEnd;
+    const wholeSelected = s0 === 0 && s1 === len;
+    const atEdge = s0 === s1 && (e.key === "ArrowLeft" ? s0 === 0 : s0 === len);
+    if (!wholeSelected && !atEdge) return;
+  }
+  const moves = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0], Enter: [1, 0] };
+  const m = moves[e.key]; if (!m) return;
+  e.preventDefault();
+  moveGrid(rowIndex(row) + m[0], i + m[1]);
+});
+
+/* =====================================================================
+   7. SAVE / OPEN
+   ===================================================================== */
+function exportData() {
+  const lines = [COLS.map(c => csvField(c.n)).join(",")];
+  for (const tr of tbody.children) if (hasData(tr)) lines.push(inputsOf(tr).map(el => csvField(el.value.trim())).join(","));
+  return lines.join("\r\n") + "\r\n";
+}
+
+async function saveData() {
+  const bad = firstInvalid();
+  if (bad) { bad.focus(); bad.select?.(); statusEl.textContent = "Fix the red cells (and give every row a Transect) before saving"; return; }
+  const text = exportData(), count = text.trim().split(/\r?\n/).length - 1, d = new Date();
+  const name = `site_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}.csv`;
+  if (window.showSaveFilePicker) {
+    try {
+      const w = await (await showSaveFilePicker({ suggestedName: name, types: [{ description: "CSV files", accept: { "text/csv": [".csv"] } }] })).createWritable();
+      await w.write(text); await w.close();
+      statusEl.textContent = `Saved ${count} rows`; return;
+    } catch (err) { if (err.name === "AbortError") { statusEl.textContent = "Save cancelled"; return; } console.error(err); }
+  }
+  const fn = prompt("Save CSV as:", name);
+  if (!fn) { statusEl.textContent = "Save cancelled"; return; }
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: fn.endsWith(".csv") ? fn : fn + ".csv" });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  statusEl.textContent = `Saved ${count} rows`;
+}
+
+// Replace the table with rows from CSV text. Columns are matched by header name (any order).
+function openFromText(text) {
+  const all = parseCSV(text), head = (all[0] || []).map(x => x.trim().toLowerCase());
+  const idx = COLS.map((c, i) => { let k = head.indexOf(c.n.toLowerCase()); if (k < 0 && c.t === "date") k = head.indexOf("date yy-mm-dd"); return k >= 0 ? k : (head.length ? -1 : i); });
+  tbody.innerHTML = "";
+  for (const r of all.slice(1)) addRow(idx.map((k, i) => k < 0 ? (COLS[i].dflt ?? "") : (r[k] || "").trim()));
+  addRow();
+  statusEl.textContent = `Opened ${all.length - 1} rows`;
+}
+
+/* =====================================================================
+   8. DRAFTS (browser localStorage; saved even when values are invalid)
+   ===================================================================== */
+function saveDraft() {
+  try { localStorage.setItem("siteDraft", exportData()); statusEl.textContent = "Draft saved"; }
+  catch (e) { statusEl.textContent = "Draft save failed"; }
+}
+function loadDraft() {
+  try {
+    const d = localStorage.getItem("siteDraft");
+    if (!d) { statusEl.textContent = "No draft found"; return; }
+    openFromText(d); statusEl.textContent = "Draft restored";
+  } catch (e) { statusEl.textContent = "Draft restore failed"; }
+}
+setInterval(() => { try { localStorage.setItem("siteDraft", exportData()); } catch (e) {} }, 180000);
+
+/* =====================================================================
+   9. TOOLBAR + START UP
+   ===================================================================== */
+$("btn-open").onclick = () => $("file-open").click();
+$("btn-save").onclick = saveData;
+$("btn-save-draft").onclick = saveDraft;
+$("btn-load-draft").onclick = loadDraft;
+$("btn-del").onclick = () => deleteRow(lastRow);
+$("btn-ins").onclick = () => insertRowBelow(lastRow);
+$("file-open").addEventListener("change", async e => {
+  const f = e.target.files[0]; if (f) openFromText(await f.text());
+  e.target.value = "";
+});
+addRow();
+</script>
+</body>
+</html>
