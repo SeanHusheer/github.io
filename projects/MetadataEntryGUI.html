@@ -28,6 +28,7 @@ input.bad{background:#ffd8d8;color:red;font-weight:bold}
 </head>
 <body>
 <div id="toolbar">
+ <select id="nav-forms" title="Go to another data entry form" aria-label="Go to another data entry form" style="font-size:13px;max-width:130px" onchange="if(this.value){location.href=this.value}"><option value="">Go to&hellip;</option><option value="../index.html">Home</option><option value="MetadataEntryGUI.html" disabled>Metadata</option><option value="SiteEntryGUI.html">Site</option><option value="TransectEntryGUI.html">Transect</option><option value="RecceCoverScoresEntryGUI.html">Recce cover scores</option><option value="SeedlingEntryGUI.html">Seedling counts</option><option value="OverstoreyEntryGUI.html">Overstorey / subplot</option></select>
   <button id="tab-project" class="on">Project</button>
   <button id="tab-people">People</button>
   <button id="tab-methods">Methods</button>
