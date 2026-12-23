@@ -1,0 +1,142 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scrubR | Data Entry Applications</title>
+
+<style>
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    padding: 20px;
+    font-family: Arial, sans-serif;
+    background: #f5f6f4;
+    color: #26352e;
+}
+
+.container {
+    max-width: 1500px;
+    margin: auto;
+}
+
+.banner {
+    width: 100%;
+    height: auto;
+    display: block;
+    border-radius: 6px;
+    margin-bottom: 25px;
+}
+
+h1 {
+    font-size: 1.5rem;
+    margin-bottom: 8px;
+}
+
+.intro {
+    color: #58645d;
+    margin-bottom: 25px;
+}
+
+.apps {
+    display: grid;
+    grid-template-columns:
+        repeat(auto-fit, minmax(220px, 1fr));
+    gap: 15px;
+}
+
+.app {
+    display: block;
+    padding: 20px;
+    background: white;
+    border: 1px solid #d8ded9;
+    border-radius: 6px;
+    text-decoration: none;
+    color: inherit;
+    transition: 0.2s;
+}
+
+.app:hover {
+    border-color: #527c61;
+    background: #edf3ee;
+    transform: translateY(-2px);
+}
+
+.app h2 {
+    font-size: 1.1rem;
+    margin: 0 0 8px;
+}
+
+.app p {
+    font-size: 0.9rem;
+    color: #66736a;
+    margin: 0;
+}
+
+footer {
+    margin-top: 35px;
+    font-size: 0.8rem;
+    color: #788078;
+}
+</style>
+</head>
+
+<body>
+<div class="container">
+
+<img class="banner"
+     src="DataEntryAppsIndex.png"
+     alt="scrubR data entry applications">
+
+<h1>Data entry applications</h1>
+
+<p class="intro">
+Select an application below to open the relevant
+vegetation survey data-entry interface.
+</p>
+
+<div class="apps">
+
+<a class="app" href="TransectEntryGUI.html">
+<h2>Transect</h2>
+<p>HFI transect data entry.</p>
+</a>
+
+<a class="app" href="SeedlingEntryGUI.html">
+<h2>Seedling</h2>
+<p>Seedling survey data entry.</p>
+</a>
+
+<a class="app" href="OverstoreyEntryGUI.html">
+<h2>Overstorey</h2>
+<p>Overstorey measurements.</p>
+</a>
+
+<a class="app" href="SiteEntryGUI.html">
+<h2>Site</h2>
+<p>Site information and attributes.</p>
+</a>
+
+<a class="app" href="MetadataEntryGUI.html">
+<h2>Metadata</h2>
+<p>Survey metadata.</p>
+</a>
+
+<a class="app" href="RecceCoverScoresEntryGUI.html">
+<h2>Recce cover scores</h2>
+<p>Recce vegetation cover data.</p>
+</a>
+
+</div>
+
+<footer>
+scrubR | NZ Forest Surveys
+</footer>
+
+</div>
+</body>
+</html>
